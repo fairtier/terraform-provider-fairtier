@@ -371,3 +371,70 @@ func TestImportRefusesInvalidName(t *testing.T) {
 		}},
 	})
 }
+
+func TestSQLDatabaseBackendKeptOnUpdate(t *testing.T) {
+	_, _, prov := fake(t)
+	cfg := func(config string) string {
+		return prov + fmt.Sprintf(`
+resource "fairtier_pipeline" "db" {
+  name          = "crm"
+  source_type   = "sql_database"
+  source_config = %s
+  dataset_name  = "crm"
+}
+`, config)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{Config: cfg(`jsonencode({ host = "db.example.com", database = "crm", backend = "pyarrow" })`)},
+			{
+				// The workspace would keep the stored backend: refused at plan.
+				Config:      cfg(`jsonencode({ host = "db.example.com", database = "crm" })`),
+				ExpectError: regexp.MustCompile(`sql_database needs an explicit backend`),
+			},
+		},
+	})
+}
+
+func TestTransformationRepoMoveResendsCredentials(t *testing.T) {
+	_, _, prov := fake(t)
+	cfg := func(url string) string {
+		return prov + fmt.Sprintf(`
+resource "fairtier_transformation" "t" {
+  name            = "external"
+  repo_url        = %q
+  git_credentials = jsonencode({ username = "ci", token = "secret" })
+}
+`, url)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{Config: cfg("https://git.example.com/a/dbt.git")},
+			{
+				Config: cfg("https://git.example.org/b/dbt.git"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("fairtier_transformation.t", tfjsonpath.New("has_git_credentials"), knownvalue.Bool(true)),
+				},
+			},
+		},
+	})
+}
+
+func TestScheduleWhitespaceRefused(t *testing.T) {
+	_, _, prov := fake(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{{
+			Config: prov + `
+resource "fairtier_workflow" "w" {
+  name     = "w"
+  schedule = " 0 2 * * *"
+  steps    = [{ kind = "pipeline", target = "p" }]
+}
+`,
+			ExpectError: regexp.MustCompile(`no leading or trailing whitespace`),
+		}},
+	})
+}

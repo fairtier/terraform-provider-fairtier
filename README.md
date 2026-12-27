@@ -12,6 +12,10 @@ works the same for a self-hosted workspace.
 > about a workspace is hidden in one client. Its schema may change without
 > notice until it is published.
 
+Built against workspace-api 0.83.0 (its Go module, at that tag). With an
+older workspace a disabled pipeline or transformation is created enabled and
+disabled by a second write; 0.83.0 creates it paused.
+
 ## Resources
 
 | Resource | What it is | Kept in git as |
@@ -41,7 +45,11 @@ Every resource follows the same rules:
   recreated under the same name elsewhere is never overwritten: Terraform sees
   it as gone, and creating it again fails until you import the new one.
 - **Fixed fields replace.** A pipeline's `source_type` and a connection's
-  `type` cannot change in place.
+  `type` cannot change in place. A replace deletes first, and the workspace
+  refuses to delete a pipeline a workflow step or a transformation's
+  `trigger_after_pipeline` still names (names are unique, so
+  `create_before_destroy` cannot help): change those references in one apply,
+  rename or replace the pipeline in the next.
 - **Secrets are write-only.** `source_credentials` (pipelines) and
   `git_credentials` (transformations) are never read back. They are kept in
   state as you gave them (marked sensitive: protect your state), and the
@@ -114,9 +122,11 @@ EOF
 `source_config` is compared as JSON, not as text: write it with
 `jsonencode`. The workspace keeps it in its own key order and spacing, and the
 provider reads it back in `jsonencode`'s spelling. One thing the workspace
-fills in on create: a `sql_database` pipeline without a `backend` gets
-`"pyarrow"`, so the provider refuses to create one without an explicit
-`backend`.
+fills in: a `sql_database` pipeline without a `backend` gets `"pyarrow"` on
+create and keeps its stored one on an update that leaves it out, so the
+provider refuses a plan without `backend` wherever the workspace would put
+one back. Schedules are written without surrounding spaces (the workspace
+trims them).
 
 The definition files in git and this provider write the same resources. A
 change pushed to git reaches the API within the workspace's adopt interval
@@ -151,9 +161,10 @@ Destroying a pipeline archives it, and purging archived pipelines is a
 person's act (a token may not), so archived `tfacc-` pipelines accumulate in
 the workspace until someone purges them.
 
-In GitHub Actions the check reads the repository secret `FAIRTIER_TOKEN` and
-`FAIRTIER_URL` (a secret, or a variable), and is skipped with a notice when
-they are not set.
+In GitHub Actions the check runs on `master`, daily and by hand, never on a
+pull request (it hands a `workspace:manage` token to the code it runs). It
+reads the repository secrets `FAIRTIER_URL` and `FAIRTIER_TOKEN`, and is
+skipped with a warning when they are not set.
 
 ## Pulumi
 

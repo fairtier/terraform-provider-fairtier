@@ -102,6 +102,7 @@ func (r *pipelineResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"schedule": schema.StringAttribute{
 				Description: "A five-field cron expression (UTC), or empty for manual runs only.",
 				Optional:    true, Computed: true, Default: stringdefault.StaticString(""),
+				Validators: scheduleValidators(),
 			},
 			"write_disposition": schema.StringAttribute{
 				Description: `How a run writes its rows: "append", "replace" or "merge".`,
@@ -135,30 +136,42 @@ func (r *pipelineResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	}
 }
 
-// ModifyPlan refuses to create what the workspace would silently complete:
-// CreatePipeline fills in "backend": "pyarrow" for a sql_database config
-// without one, which would come back as a different source_config than
-// planned. An existing pipeline without backend is left alone (an update
-// keeps the stored one, so nothing changes there).
+// ModifyPlan refuses a sql_database source_config without "backend" where
+// the workspace would put one back: CreatePipeline fills in "pyarrow" when a
+// new pipeline has none, and UpdatePipeline keeps the stored backend when an
+// update leaves it out. Either way the pipeline would read back with a
+// source_config other than the plan's. A pipeline that has no backend (one
+// adopted from a file without it) may stay without one.
 func (r *pipelineResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
 		return
 	}
 	var plan pipelineModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() || plan.SourceType.ValueString() != "sql_database" ||
-		plan.SourceConfig.IsUnknown() || plan.SourceConfig.IsNull() {
+		plan.SourceConfig.IsUnknown() || plan.SourceConfig.IsNull() || hasBackend(plan.SourceConfig.ValueString()) {
 		return
 	}
+	creating := req.State.Raw.IsNull()
+	if !creating {
+		var state pipelineModel
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		if resp.Diagnostics.HasError() || !hasBackend(state.SourceConfig.ValueString()) {
+			return
+		}
+	}
+	resp.Diagnostics.AddAttributeError(path.Root("source_config"), "sql_database needs an explicit backend",
+		`Set "backend" in source_config: the workspace fills in "pyarrow" when a new pipeline has none, and keeps `+
+			"the stored backend when an update leaves it out, so the pipeline would differ from the plan.")
+}
+
+func hasBackend(config string) bool {
 	var m map[string]any
-	if err := json.Unmarshal([]byte(plan.SourceConfig.ValueString()), &m); err != nil {
-		return // jsontypes reports invalid JSON itself
+	if err := json.Unmarshal([]byte(config), &m); err != nil {
+		return true // not ours to judge: jsontypes reports invalid JSON itself
 	}
-	if _, ok := m["backend"]; !ok {
-		resp.Diagnostics.AddAttributeError(path.Root("source_config"), "sql_database needs an explicit backend",
-			`Set "backend" in source_config: the workspace fills in "pyarrow" when a new pipeline has none, `+
-				"which would differ from the plan.")
-	}
+	_, ok := m["backend"]
+	return ok
 }
 
 func (r *pipelineResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -189,25 +202,24 @@ func (r *pipelineResource) Create(ctx context.Context, req resource.CreateReques
 		Schedule:          plan.Schedule.ValueString(),
 		WriteDisposition:  plan.WriteDisposition.ValueString(),
 		MergeStrategy:     plan.MergeStrategy.ValueString(),
+		Enabled:           plan.Enabled.ValueBoolPointer(),
 	}))
 	if err != nil {
-		apiError(&resp.Diagnostics, "Creating pipeline "+plan.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Creating pipeline", plan.Name.ValueString(), err)
 		return
 	}
 	created := out.Msg.GetPipeline()
-	// Saved from here on: record it first, so a failure below leaves it in
-	// state (tainted) rather than orphaned in the workspace.
+	// Saved from here on: record it first, so a failed read below leaves it
+	// in state rather than orphaned in the workspace.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathID, created.GetSlug())...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathName, created.GetSlug())...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("uid"), created.GetId())...)
-	version := created.GetVersion()
-
-	// CreatePipeline has no enabled field: a pipeline is created enabled, so a
-	// disabled one takes a second write.
-	if !plan.Enabled.ValueBool() {
-		upd := pipelineUpdateRequest(plan, created.GetId(), version)
-		if _, err := r.client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(upd)); err != nil {
-			apiError(&resp.Diagnostics, "Disabling new pipeline "+plan.Name.ValueString(), err)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("version"), created.GetVersion())...)
+	// A workspace-api before 0.83.0 ignores enabled on create: disable it
+	// with a second write there.
+	if created.GetEnabled() != plan.Enabled.ValueBool() {
+		if _, err := r.client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(pipelineUpdateRequest(plan, created.GetId(), created.GetVersion()))); err != nil {
+			apiError(&resp.Diagnostics, "Disabling new pipeline", plan.Name.ValueString(), err)
 			return
 		}
 	}
@@ -233,7 +245,7 @@ func (r *pipelineResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 	if err != nil {
-		apiError(&resp.Diagnostics, "Reading pipeline "+state.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Reading pipeline", state.Name.ValueString(), err)
 		return
 	}
 	p := out.Msg.GetPipeline()
@@ -271,7 +283,7 @@ func (r *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 		upd.ClearCredentials = true
 	}
 	if _, err := r.client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(upd)); err != nil {
-		apiError(&resp.Diagnostics, "Updating pipeline "+plan.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Updating pipeline", plan.Name.ValueString(), err)
 		return
 	}
 	r.readInto(ctx, state.UID.ValueString(), plan, &resp.State, &resp.Diagnostics)
@@ -291,7 +303,7 @@ func (r *pipelineResource) Delete(ctx context.Context, req resource.DeleteReques
 		ExpectedVersion: state.Version.ValueString(),
 	}))
 	if err != nil && !isNotFound(err) {
-		apiError(&resp.Diagnostics, "Deleting pipeline "+state.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Deleting pipeline", state.Name.ValueString(), err)
 	}
 }
 
@@ -323,7 +335,7 @@ func (r *pipelineResource) readInto(ctx context.Context, uid string, plan pipeli
 ) {
 	out, err := r.client.Pipelines.GetPipeline(ctx, connect.NewRequest(&pipelinev1.GetPipelineRequest{Id: uid}))
 	if err != nil {
-		apiError(diags, "Reading pipeline "+plan.Name.ValueString()+" after saving it", err)
+		apiError(diags, "Reading pipeline after saving it", plan.Name.ValueString(), err)
 		return
 	}
 	m := pipelineFromAPI(out.Msg.GetPipeline(), plan)

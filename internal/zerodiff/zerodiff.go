@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,7 +154,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	c := provider.NewClient(o.URL, o.Token, "terraform-provider-fairtier-zerodiff", nil)
 	rs, err := List(ctx, c)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(redact(err.Error(), o.URL, o.Token))
 	}
 	res := &Result{Resources: rs}
 	counts := map[string]int{}
@@ -190,8 +191,15 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
+			// A failed plan prints the proposed configuration: the
+			// workspace's contents. Without Verbose only the diagnostics'
+			// summary lines are shown (the provider's name no resource).
+			out := stderr.String() + stdout.String()
+			if !o.Verbose {
+				out = summaries(out)
+			}
 			return nil, fmt.Errorf("%s %s: %w\n%s", filepath.Base(o.Binary), args[0], err,
-				redact(stderr.String()+stdout.String(), o.URL, o.Token))
+				redact(out, o.URL, o.Token))
 		}
 		return stdout.Bytes(), nil
 	}
@@ -301,17 +309,34 @@ func changedKeys(before, after, unknown map[string]any) []string {
 	return out
 }
 
+// summaries keeps the "Error: ..." and "Warning: ..." lines of a tool's
+// output, and drops the rest (the plan, attribute values, addresses).
+func summaries(out string) string {
+	var keep []string
+	for _, line := range strings.Split(out, "\n") {
+		l := strings.TrimSpace(strings.TrimLeft(line, "│╷╵ "))
+		if strings.HasPrefix(l, "Error: ") || strings.HasPrefix(l, "Warning: ") {
+			keep = append(keep, l)
+		}
+	}
+	if len(keep) == 0 {
+		return "(no diagnostics; run with -verbose locally for the full output)"
+	}
+	return strings.Join(keep, "\n") + "\n(details hidden; run with -verbose locally for the full output)"
+}
+
 // redact keeps the workspace's address and token out of what is printed.
-func redact(s, url, token string) string {
+func redact(s, rawURL, token string) string {
 	if token != "" {
 		s = strings.ReplaceAll(s, token, "<token>")
 	}
-	if url != "" {
-		host := strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://")
-		host = strings.TrimRight(host, "/")
-		s = strings.ReplaceAll(s, url, "<workspace-api>")
-		if host != "" {
-			s = strings.ReplaceAll(s, host, "<workspace-api>")
+	if rawURL != "" {
+		s = strings.ReplaceAll(s, strings.TrimRight(rawURL, "/"), "<workspace-api>")
+		if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
+			s = strings.ReplaceAll(s, u.Host, "<workspace-api>")
+			if h := u.Hostname(); h != "" {
+				s = strings.ReplaceAll(s, h, "<workspace-api>")
+			}
 		}
 	}
 	return s

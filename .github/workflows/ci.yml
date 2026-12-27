@@ -71,22 +71,27 @@ jobs:
     name: Check against a workspace
     runs-on: ubuntu-latest
     needs: [lint, test]
+    # Never on a pull request: the job hands a workspace:manage token to the
+    # code it runs, and a pull request's code is not reviewed yet (a branch
+    # anyone with write access, or a bot, pushed). It runs on master, daily
+    # and by hand, and a diff it finds is fixed in the next PR.
+    if: github.event_name != 'pull_request'
     # One run at a time against the shared workspace; a queued run waits
     # rather than cancelling one that is half way through creating things.
     concurrency:
       group: workspace-check
       cancel-in-progress: false
     env:
-      # The workspace-api URL is best kept a secret too: secrets are masked
-      # in logs, variables are not (the step below masks it either way).
-      FAIRTIER_URL: ${{ secrets.FAIRTIER_URL || vars.FAIRTIER_URL }}
+      # Both secrets: a variable would be printed unmasked in each step's
+      # env listing, and the URL names the workspace's host.
+      FAIRTIER_URL: ${{ secrets.FAIRTIER_URL }}
       FAIRTIER_TOKEN: ${{ secrets.FAIRTIER_TOKEN }}
     steps:
       - name: Credentials
         id: creds
         run: |
           if [ -z "$FAIRTIER_URL" ] || [ -z "$FAIRTIER_TOKEN" ]; then
-            echo "::notice title=Workspace check skipped::No workspace to check against. Set the repository secret FAIRTIER_TOKEN (a workspace-owned access token with the workspace:manage scope) and FAIRTIER_URL (the workspace-api URL, as a secret or a variable). Pull requests from forks never get them."
+            echo "::warning title=Workspace check skipped::No workspace to check against: the zero-diff check and the acceptance tests did not run. Set the repository secrets FAIRTIER_URL (the workspace-api URL) and FAIRTIER_TOKEN (a workspace-owned access token with the workspace:manage scope)."
             echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

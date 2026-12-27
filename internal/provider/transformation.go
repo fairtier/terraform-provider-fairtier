@@ -46,7 +46,7 @@ type transformationModel struct {
 
 // schemaNameRE is what the workspace keeps a schema name as: it lowercases
 // and de-duplicates, so anything else would read back differently.
-var schemaNameRE = regexp.MustCompile(`^[a-z0-9_]+$`)
+var schemaNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 func (r *transformationResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_transformation"
@@ -81,6 +81,7 @@ func (r *transformationResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"schedule": schema.StringAttribute{
 				Description: "A five-field cron expression (UTC), or empty for no schedule.",
 				Optional:    true, Computed: true, Default: stringdefault.StaticString(""),
+				Validators: scheduleValidators(),
 			},
 			"trigger_after_pipeline": schema.StringAttribute{
 				Description: "The name of a pipeline after whose successful run this transformation runs.",
@@ -93,14 +94,14 @@ func (r *transformationResource) Schema(_ context.Context, _ resource.SchemaRequ
 			},
 			"schemas": schema.ListAttribute{
 				Description: "The catalog namespaces this transformation's models are written to; only these may be " +
-					"written by dbt. Lowercase letters, digits and underscores, each once; \"main\" can't be used.",
+					"written by dbt. Lowercase letters, digits and underscores (not starting with a digit), each once; \"main\" can't be used.",
 				ElementType: types.StringType,
 				Optional:    true, Computed: true,
 				Default: listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{})),
 				Validators: []validator.List{
 					listvalidator.UniqueValues(),
 					listvalidator.ValueStringsAre(
-						stringvalidator.RegexMatches(schemaNameRE, "must be lowercase letters, digits and underscores"),
+						stringvalidator.RegexMatches(schemaNameRE, "must be lowercase letters, digits and underscores, not starting with a digit"),
 						stringvalidator.NoneOf("main"),
 					),
 				},
@@ -155,21 +156,22 @@ func (r *transformationResource) Create(ctx context.Context, req resource.Create
 		TriggerAfterPipelineSlug: plan.TriggerAfterPipeline.ValueString(),
 		DbtSelector:              plan.DbtSelector.ValueString(),
 		Schemas:                  schemas,
+		Enabled:                  plan.Enabled.ValueBoolPointer(),
 	}))
 	if err != nil {
-		apiError(&resp.Diagnostics, "Creating transformation "+plan.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Creating transformation", plan.Name.ValueString(), err)
 		return
 	}
 	created := out.Msg.GetTransformation()
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathID, created.GetSlug())...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathName, created.GetSlug())...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("uid"), created.GetId())...)
-	// CreateTransformation has no enabled field: a disabled one takes a
-	// second write.
-	if !plan.Enabled.ValueBool() {
-		upd := transformationUpdateRequest(plan, schemas, created.GetId(), created.GetVersion())
-		if _, err := r.client.Transformations.UpdateTransformation(ctx, connect.NewRequest(upd)); err != nil {
-			apiError(&resp.Diagnostics, "Disabling new transformation "+plan.Name.ValueString(), err)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("version"), created.GetVersion())...)
+	// A workspace-api before 0.83.0 ignores enabled on create: disable it
+	// with a second write there.
+	if created.GetEnabled() != plan.Enabled.ValueBool() {
+		if _, err := r.client.Transformations.UpdateTransformation(ctx, connect.NewRequest(transformationUpdateRequest(plan, schemas, created.GetId(), created.GetVersion()))); err != nil {
+			apiError(&resp.Diagnostics, "Disabling new transformation", plan.Name.ValueString(), err)
 			return
 		}
 	}
@@ -195,7 +197,7 @@ func (r *transformationResource) Read(ctx context.Context, req resource.ReadRequ
 		return
 	}
 	if err != nil {
-		apiError(&resp.Diagnostics, "Reading transformation "+state.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Reading transformation", state.Name.ValueString(), err)
 		return
 	}
 	t := out.Msg.GetTransformation()
@@ -218,13 +220,16 @@ func (r *transformationResource) Update(ctx context.Context, req resource.Update
 	}
 	upd := transformationUpdateRequest(plan, schemas, state.UID.ValueString(), state.Version.ValueString())
 	switch {
-	case !plan.GitCredentials.IsNull() && !plan.GitCredentials.Equal(state.GitCredentials):
+	case !plan.GitCredentials.IsNull() &&
+		(!plan.GitCredentials.Equal(state.GitCredentials) || !plan.RepoURL.Equal(state.RepoURL)):
+		// Sent again with a new repo_url too: the workspace refuses to keep
+		// stored credentials for another repository.
 		upd.GitCredentials = plan.GitCredentials.ValueString()
 	case plan.GitCredentials.IsNull() && !state.GitCredentials.IsNull():
 		upd.ClearGitCredentials = true
 	}
 	if _, err := r.client.Transformations.UpdateTransformation(ctx, connect.NewRequest(upd)); err != nil {
-		apiError(&resp.Diagnostics, "Updating transformation "+plan.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Updating transformation", plan.Name.ValueString(), err)
 		return
 	}
 	r.readInto(ctx, state.UID.ValueString(), plan, &resp.State, &resp.Diagnostics)
@@ -244,7 +249,7 @@ func (r *transformationResource) Delete(ctx context.Context, req resource.Delete
 		ExpectedVersion: state.Version.ValueString(),
 	}))
 	if err != nil && !isNotFound(err) {
-		apiError(&resp.Diagnostics, "Deleting transformation "+state.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Deleting transformation", state.Name.ValueString(), err)
 	}
 }
 
@@ -273,7 +278,7 @@ func (r *transformationResource) readInto(ctx context.Context, uid string, plan 
 ) {
 	out, err := r.client.Transformations.GetTransformation(ctx, connect.NewRequest(&transformationv1.GetTransformationRequest{Id: uid}))
 	if err != nil {
-		apiError(diags, "Reading transformation "+plan.Name.ValueString()+" after saving it", err)
+		apiError(diags, "Reading transformation after saving it", plan.Name.ValueString(), err)
 		return
 	}
 	m, d := transformationFromAPI(ctx, out.Msg.GetTransformation(), plan)

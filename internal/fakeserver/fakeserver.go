@@ -10,9 +10,13 @@
 //     create; source_type and a connection's type are fixed;
 //   - source_config is stored re-encoded (as Postgres JSONB does), so only a
 //     semantic comparison sees it unchanged;
-//   - CreatePipeline and CreateTransformation have no enabled field, and
-//     create enabled; UpdatePipeline and UpdateTransformation answer without
-//     dlt_name, as the real ones do;
+//   - CreatePipeline and CreateTransformation create enabled unless the
+//     request's optional enabled is false; UpdatePipeline answers without
+//     dlt_name and created_at, UpdateTransformation without created_at, as
+//     the real ones do;
+//   - a sql_database config without "backend" gets "pyarrow" on create, and
+//     keeps the stored backend on an update that leaves it out;
+//   - stored git credentials are not kept across a change of repo_url;
 //   - a write_disposition left empty on create is stored as "append", a
 //     repo_ref left empty as "main"; schemas are trimmed, lowercased and
 //     de-duplicated in order;
@@ -174,6 +178,37 @@ func jsonb(v string) (string, error) {
 	return strings.NewReplacer(`":`, `": `, `,"`, `, "`).Replace(string(b)), nil
 }
 
+// sqlBackend applies the real service's sql_database backend rules to a
+// config: on create a missing backend becomes "pyarrow", on update the
+// stored one is kept (stored is the stored config, "" on create).
+func sqlBackend(sourceType, config, stored string) (string, error) {
+	if sourceType != "sql_database" {
+		return config, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(config), &m); err != nil {
+		return "", err
+	}
+	if _, ok := m["backend"]; ok {
+		return config, nil
+	}
+	if stored == "" {
+		m["backend"] = "pyarrow"
+	} else {
+		var old map[string]any
+		if err := json.Unmarshal([]byte(stored), &old); err != nil {
+			return "", err
+		}
+		b, ok := old["backend"]
+		if !ok {
+			return config, nil
+		}
+		m["backend"] = b
+	}
+	out, err := json.Marshal(m)
+	return string(out), err
+}
+
 func validSlug(field, slug string) error {
 	if !slugRE.MatchString(slug) {
 		return invalid(field, "must be a lowercase DNS label")
@@ -265,6 +300,12 @@ func (h *pipelines) CreatePipeline(_ context.Context, req *connect.Request[pipel
 		return nil, invalid("source_type", "required")
 	}
 	cfg, err := jsonb(m.GetSourceConfig())
+	if err == nil {
+		cfg, err = sqlBackend(m.GetSourceType(), cfg, "")
+	}
+	if err == nil {
+		cfg, err = jsonb(cfg)
+	}
 	if err != nil {
 		return nil, invalid("source_config", "not JSON")
 	}
@@ -279,7 +320,7 @@ func (h *pipelines) CreatePipeline(_ context.Context, req *connect.Request[pipel
 		Schedule:         trimSchedule(m.GetSchedule()),
 		WriteDisposition: defaultStr(m.GetWriteDisposition(), "append"),
 		MergeStrategy:    m.GetMergeStrategy(),
-		Enabled:          true,
+		Enabled:          m.Enabled == nil || m.GetEnabled(),
 		CreatedAt:        now(),
 		DltName:          m.GetSlug() + "-" + strconv.FormatInt(s.ids, 10),
 	}}
@@ -377,6 +418,12 @@ func (h *pipelines) UpdatePipeline(_ context.Context, req *connect.Request[pipel
 		return nil, invalid("dataset_name", "required")
 	}
 	cfg, err := jsonb(m.GetSourceConfig())
+	if err == nil {
+		cfg, err = sqlBackend(row.p.GetSourceType(), cfg, row.p.GetSourceConfig())
+	}
+	if err == nil {
+		cfg, err = jsonb(cfg)
+	}
 	if err != nil {
 		return nil, invalid("source_config", "not JSON")
 	}
@@ -502,7 +549,7 @@ func (h *transformations) CreateTransformation(_ context.Context, req *connect.R
 		Schedule:    trimSchedule(m.GetSchedule()),
 		DbtSelector: m.GetDbtSelector(),
 		Schemas:     normalizeSchemas(m.GetSchemas()),
-		Enabled:     true,
+		Enabled:     m.Enabled == nil || m.GetEnabled(),
 		CreatedAt:   now(),
 	}
 	t.Name = t.GetDisplayName()
@@ -580,6 +627,8 @@ func (h *transformations) UpdateTransformation(_ context.Context, req *connect.R
 		creds = ""
 	case m.GetGitCredentials() != "":
 		creds = m.GetGitCredentials()
+	case creds != "" && m.GetRepoUrl() != before.GetRepoUrl():
+		return nil, invalid("git_credentials", "stored credentials are for another repository: enter them again")
 	}
 	t.HasGitCredentials = creds != ""
 	t.GitCredentialsFingerprint = fingerprint("transformation", creds)

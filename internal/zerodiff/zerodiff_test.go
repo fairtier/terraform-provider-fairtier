@@ -134,3 +134,15 @@ func TestConfigurationLabels(t *testing.T) {
 		t.Fatal(cfg)
 	}
 }
+
+func TestOutputHidesWorkspaceContents(t *testing.T) {
+	out := zerodiff.Summaries("  # fairtier_pipeline.crm will be imported\n  source_config = jsonencode({ host = \"db.example.com\" })\n╷\n│ Error: Reading pipeline failed\n│ \n│ Reading pipeline \"crm\": unavailable\n╵\n")
+	if strings.Contains(out, "crm") || strings.Contains(out, "db.example.com") || !strings.Contains(out, "Error: Reading pipeline failed") {
+		t.Fatalf("summaries kept too much or too little:\n%s", out)
+	}
+	red := zerodiff.Redact("dial tcp: lookup ws.example.com: no such host; POST https://ws.example.com:8443/api/x ftw_secret",
+		"https://ws.example.com:8443/api", "ftw_secret")
+	if strings.Contains(red, "ws.example.com") || strings.Contains(red, "ftw_secret") {
+		t.Fatalf("redact left the address or token: %s", red)
+	}
+}

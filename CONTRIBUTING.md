@@ -18,7 +18,9 @@ a tool that is not on `PATH`, and fails in CI).
 
 The `check` job runs the zero-diff check (`tools/zerodiff`) and the acceptance
 tests (`TF_ACC=1`, `TestAcc*`) against a real workspace when the repository
-has `FAIRTIER_URL` and `FAIRTIER_TOKEN`; pull requests from forks never do.
+has the secrets `FAIRTIER_URL` and `FAIRTIER_TOKEN`: on `master`, daily and by
+hand, never on a pull request, whose code would get the token. Run them
+locally against a workspace of your own before asking for a merge.
 
 ## Ground rules
 

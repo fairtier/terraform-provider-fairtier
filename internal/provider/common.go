@@ -69,11 +69,20 @@ func versionAttribute(kind string) schema.StringAttribute {
 
 func displayNameAttribute(kind string) schema.StringAttribute {
 	return schema.StringAttribute{
-		Description:   "What the workspace console shows and renames; unique per workspace. Defaults to the name.",
+		Description: "What the workspace console shows and renames; unique per workspace. The name when never set; " +
+			"removing it from the configuration keeps the current one.",
 		Optional:      true,
 		Computed:      true,
 		PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 	}
+}
+
+// scheduleValidators refuses surrounding whitespace, which the workspace
+// trims: the read would differ from the plan. The cron expression itself is
+// the workspace's to check.
+func scheduleValidators() []validator.String {
+	return []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(`^(\S(.*\S)?)?$`),
+		"must have no leading or trailing whitespace")}
 }
 
 func clientFrom(data any, diags *diag.Diagnostics) *Client {
@@ -105,8 +114,11 @@ func isNotFound(err error) bool {
 // apiError renders a workspace-api error as a diagnostic, with the
 // structured details the API attaches: field violations, the current version
 // of a stale write, the dependants of a refused delete.
-func apiError(diags *diag.Diagnostics, action string, err error) {
-	diags.AddError(action, describeError(err))
+//
+// The summary names no resource, the detail does: a summary is what a public
+// CI log of the zero-diff check shows.
+func apiError(diags *diag.Diagnostics, action, name string, err error) {
+	diags.AddError(action+" failed", fmt.Sprintf("%s %q: %s", action, name, describeError(err)))
 }
 
 func describeError(err error) string {
@@ -143,14 +155,15 @@ func describeError(err error) string {
 // driftWarnings surfaces what the API says about the resource's file in git.
 func driftWarnings(diags *diag.Diagnostics, kind, name, refusedBlob string, deletionPending bool) {
 	if refusedBlob != "" {
-		diags.AddWarning(fmt.Sprintf("The %s %q has a refused edit in git", kind, name),
-			fmt.Sprintf("The workspace refused the last commit to this %s's file (blob %s) and kept its previous "+
-				"configuration, which is what this read shows. Fix or revert the file in the repository.", kind, refusedBlob))
+		diags.AddWarning(fmt.Sprintf("A %s has a refused edit in git", kind),
+			fmt.Sprintf("The workspace refused the last commit to the file of the %s %q (blob %s) and kept its "+
+				"previous configuration, which is what this read shows. Fix or revert the file in the repository.",
+				kind, name, refusedBlob))
 	}
 	if deletionPending {
-		diags.AddWarning(fmt.Sprintf("The %s %q is gone from git but kept", kind, name),
-			fmt.Sprintf("This %s's file is missing from the repository and its deletion is held (several files "+
-				"went missing at once, or something still names it).", kind))
+		diags.AddWarning(fmt.Sprintf("A %s is gone from git but kept", kind),
+			fmt.Sprintf("The file of the %s %q is missing from the repository and its deletion is held (several "+
+				"files went missing at once, or something still names it).", kind, name))
 	}
 }
 

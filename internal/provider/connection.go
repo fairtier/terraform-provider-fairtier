@@ -116,7 +116,7 @@ func (r *connectionResource) Create(ctx context.Context, req resource.CreateRequ
 		Source:      &connectionv1.CreateConnectionRequest_GoogleGrantId{GoogleGrantId: plan.GoogleGrantID.ValueString()},
 	}))
 	if err != nil {
-		apiError(&resp.Diagnostics, "Creating connection "+plan.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Creating connection", plan.Name.ValueString(), err)
 		return
 	}
 	m, diags := connectionFromAPI(ctx, out.Msg.GetConnection(), plan.GoogleGrantID)
@@ -143,7 +143,7 @@ func (r *connectionResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 	if err != nil {
-		apiError(&resp.Diagnostics, "Reading connection "+state.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Reading connection", state.Name.ValueString(), err)
 		return
 	}
 	m, diags := connectionFromAPI(ctx, out.Msg.GetConnection(), state.GoogleGrantID)
@@ -174,7 +174,7 @@ func (r *connectionResource) Update(ctx context.Context, req resource.UpdateRequ
 	}
 	out, err := r.client.Connections.UpdateConnection(ctx, connect.NewRequest(upd))
 	if err != nil {
-		apiError(&resp.Diagnostics, "Updating connection "+plan.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Updating connection", plan.Name.ValueString(), err)
 		return
 	}
 	m, diags := connectionFromAPI(ctx, out.Msg.GetConnection(), plan.GoogleGrantID)
@@ -196,7 +196,7 @@ func (r *connectionResource) Delete(ctx context.Context, req resource.DeleteRequ
 		ExpectedVersion: state.Version.ValueString(),
 	}))
 	if err != nil && !isNotFound(err) {
-		apiError(&resp.Diagnostics, "Deleting connection "+state.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Deleting connection", state.Name.ValueString(), err)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -57,6 +58,7 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"schedule": schema.StringAttribute{
 				Description: "A five-field cron expression (UTC), or empty for manual runs only.",
 				Optional:    true, Computed: true, Default: stringdefault.StaticString(""),
+				Validators: scheduleValidators(),
 			},
 			"enabled": schema.BoolAttribute{
 				Description: "Whether the schedule is on. A disabled workflow still runs when triggered by hand.",
@@ -121,10 +123,10 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		Steps:       workflowSteps(plan),
 	}))
 	if err != nil {
-		apiError(&resp.Diagnostics, "Creating workflow "+plan.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Creating workflow", plan.Name.ValueString(), err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, workflowFromAPI(out.Msg.GetWorkflow()))...)
+	r.readInto(ctx, out.Msg.GetWorkflow().GetId(), plan.Name.ValueString(), &resp.State, &resp.Diagnostics)
 }
 
 func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -146,7 +148,7 @@ func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 	if err != nil {
-		apiError(&resp.Diagnostics, "Reading workflow "+state.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Reading workflow", state.Name.ValueString(), err)
 		return
 	}
 	w := out.Msg.GetWorkflow()
@@ -164,7 +166,7 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	out, err := r.client.Workflows.UpdateWorkflow(ctx, connect.NewRequest(&workflowv1.UpdateWorkflowRequest{
+	_, err := r.client.Workflows.UpdateWorkflow(ctx, connect.NewRequest(&workflowv1.UpdateWorkflowRequest{
 		Id:              state.UID.ValueString(),
 		Slug:            state.Name.ValueString(),
 		ExpectedVersion: state.Version.ValueString(),
@@ -175,10 +177,25 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		Steps:           workflowSteps(plan),
 	}))
 	if err != nil {
-		apiError(&resp.Diagnostics, "Updating workflow "+plan.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Updating workflow", plan.Name.ValueString(), err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, workflowFromAPI(out.Msg.GetWorkflow()))...)
+	r.readInto(ctx, state.UID.ValueString(), plan.Name.ValueString(), &resp.State, &resp.Diagnostics)
+}
+
+// readInto reads the workflow back after a save rather than trusting the
+// save's answer, as the other resources do: a Get is what the next plan
+// compares against.
+func (r *workflowResource) readInto(ctx context.Context, uid, name string, st interface {
+	Set(context.Context, any) diag.Diagnostics
+}, diags *diag.Diagnostics,
+) {
+	out, err := r.client.Workflows.GetWorkflow(ctx, connect.NewRequest(&workflowv1.GetWorkflowRequest{Id: uid}))
+	if err != nil {
+		apiError(diags, "Reading workflow after saving it", name, err)
+		return
+	}
+	diags.Append(st.Set(ctx, workflowFromAPI(out.Msg.GetWorkflow()))...)
 }
 
 func (r *workflowResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -195,7 +212,7 @@ func (r *workflowResource) Delete(ctx context.Context, req resource.DeleteReques
 		ExpectedVersion: state.Version.ValueString(),
 	}))
 	if err != nil && !isNotFound(err) {
-		apiError(&resp.Diagnostics, "Deleting workflow "+state.Name.ValueString(), err)
+		apiError(&resp.Diagnostics, "Deleting workflow", state.Name.ValueString(), err)
 	}
 }
 

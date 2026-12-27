@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	connectrpc.com/connect v1.21.1
-	github.com/fairtier/workspace-api v0.81.0
+	github.com/fairtier/workspace-api v0.83.0
 	github.com/hashicorp/terraform-plugin-framework v1.19.0
 	github.com/hashicorp/terraform-plugin-framework-jsontypes v0.2.0
 	github.com/hashicorp/terraform-plugin-framework-validators v0.19.0
