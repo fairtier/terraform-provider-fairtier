@@ -1,0 +1,32 @@
+# golangci-lint configuration. Run it locally with `golangci-lint run`; CI runs
+# exactly the same, at the version pinned in .github/workflows/ci.yml.
+version: "2"
+
+linters:
+  # The standard set (errcheck, govet, ineffassign, staticcheck, unused), plus
+  # depguard for the one architectural rule below.
+  default: standard
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # The provider drives a workspace through its own API and nothing
+        # else, so it works for a self-hosted workspace with no FairTier
+        # service reachable. The control plane is never a dependency.
+        workspace-plane-only:
+          deny:
+            - pkg: github.com/fairtier/platform
+              desc: the provider talks to workspace-api only, never to the control plane
+  exclusions:
+    # `std-error-handling` drops the idiomatic "unchecked error" noise from
+    # deferred Close/Flush, os.Remove*, and fmt.Fprint*/Print* calls. Same
+    # preset as workspace-api.
+    presets:
+      - std-error-handling
+
+# gofumpt, enforced through golangci-lint so CI catches formatting. Run
+# `golangci-lint fmt` to apply.
+formatters:
+  enable:
+    - gofumpt

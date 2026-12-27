@@ -1,0 +1,373 @@
+package provider_test
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"regexp"
+	"testing"
+
+	"connectrpc.com/connect"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+
+	pipelinev1 "github.com/fairtier/workspace-api/proto/pipeline/v1"
+
+	"github.com/fairtier/terraform-provider-fairtier/internal/fakeserver"
+	"github.com/fairtier/terraform-provider-fairtier/internal/provider"
+)
+
+const fakeToken = "ftw_test"
+
+func factories() map[string]func() (tfprotov6.ProviderServer, error) {
+	return map[string]func() (tfprotov6.ProviderServer, error){
+		"fairtier": providerserver.NewProtocol6WithError(provider.New("test")()),
+	}
+}
+
+// fake starts a fake workspace and returns it, its client and the provider
+// block that points at it.
+func fake(t *testing.T) (*fakeserver.Server, *provider.Client, string) {
+	t.Helper()
+	srv := fakeserver.New(fakeToken)
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	return srv, provider.NewClient(hs.URL, fakeToken, "test", nil),
+		fmt.Sprintf("provider \"fairtier\" {\n  url   = %q\n  token = %q\n}\n", hs.URL, fakeToken)
+}
+
+const restConfig = `jsonencode({
+    client    = { base_url = "https://api.example.com/v1/" }
+    resources = ["orders"]
+  })`
+
+func TestPipelineLifecycle(t *testing.T) {
+	_, _, prov := fake(t)
+	cfg := func(display, schedule string, enabled bool) string {
+		return prov + fmt.Sprintf(`
+resource "fairtier_pipeline" "orders" {
+  name          = "orders"
+  display_name  = %q
+  source_type   = "rest_api"
+  source_config = %s
+  dataset_name  = "shop"
+  schedule      = %q
+  enabled       = %t
+}
+`, display, restConfig, schedule, enabled)
+	}
+	addr := "fairtier_pipeline.orders"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("Orders", "", false),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("id"), knownvalue.StringExact("orders")),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("enabled"), knownvalue.Bool(false)),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("write_disposition"), knownvalue.StringExact("append")),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("dlt_name"), knownvalue.NotNull()),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("uid"), knownvalue.NotNull()),
+				},
+			},
+			{
+				Config: cfg("Orders (shop)", "0 6 * * *", true),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				ResourceName:      addr,
+				ImportState:       true,
+				ImportStateId:     "orders",
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+func TestPipelineRenameReplaces(t *testing.T) {
+	_, _, prov := fake(t)
+	cfg := func(name string) string {
+		return prov + fmt.Sprintf(`
+resource "fairtier_pipeline" "p" {
+  name          = %q
+  source_type   = "rest_api"
+  source_config = %s
+  dataset_name  = "shop"
+}
+`, name, restConfig)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{Config: cfg("orders")},
+			{
+				Config: cfg("orders-v2"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("fairtier_pipeline.p", plancheck.ResourceActionReplace)},
+				},
+			},
+		},
+	})
+}
+
+func TestPipelineSourceTypeReplaces(t *testing.T) {
+	_, _, prov := fake(t)
+	cfg := func(typ, config string) string {
+		return prov + fmt.Sprintf(`
+resource "fairtier_pipeline" "p" {
+  name          = "orders"
+  source_type   = %q
+  source_config = %s
+  dataset_name  = "shop"
+}
+`, typ, config)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{Config: cfg("rest_api", restConfig)},
+			{
+				Config: cfg("filesystem", `jsonencode({ bucket_url = "s3://example/data", file_glob = "*.csv" })`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("fairtier_pipeline.p", plancheck.ResourceActionReplace)},
+				},
+			},
+		},
+	})
+}
+
+func TestPipelineCredentials(t *testing.T) {
+	_, client, prov := fake(t)
+	cfg := func(creds string) string {
+		line := ""
+		if creds != "" {
+			line = fmt.Sprintf("source_credentials = %q", creds)
+		}
+		return prov + fmt.Sprintf(`
+resource "fairtier_pipeline" "p" {
+  name          = "orders"
+  source_type   = "rest_api"
+  source_config = %s
+  dataset_name  = "shop"
+  %s
+}
+`, restConfig, line)
+	}
+	addr := "fairtier_pipeline.p"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(`{"api_key":"one"}`),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("has_credentials"), knownvalue.Bool(true)),
+				},
+			},
+			{
+				// Someone changes the credentials outside Terraform: the
+				// fingerprint moves, and the plan applies the configuration's
+				// again.
+				PreConfig: func() {
+					ctx := context.Background()
+					got, err := client.Pipelines.GetPipeline(ctx, connect.NewRequest(&pipelinev1.GetPipelineRequest{Slug: "orders"}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					p := got.Msg.GetPipeline()
+					_, err = client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(&pipelinev1.UpdatePipelineRequest{
+						Id: p.GetId(), ExpectedVersion: p.GetVersion(), SourceConfig: p.GetSourceConfig(),
+						DatasetName: p.GetDatasetName(), WriteDisposition: p.GetWriteDisposition(), Enabled: p.GetEnabled(),
+						SourceCredentials: `{"api_key":"changed"}`,
+					}))
+					if err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config: cfg(`{"api_key":"one"}`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+			},
+			{
+				// Removed from a configuration that set them: dropped.
+				Config: cfg(""),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("has_credentials"), knownvalue.Bool(false)),
+				},
+			},
+		},
+	})
+}
+
+func TestPipelineConnectionAttachDetach(t *testing.T) {
+	srv, _, prov := fake(t)
+	srv.AddConnection("sales-google", "Sales Google")
+	cfg := func(withConn bool) string {
+		conn := ""
+		if withConn {
+			conn = `connection_name = fairtier_connection.google.name`
+		}
+		return prov + fmt.Sprintf(`
+import {
+  to = fairtier_connection.google
+  id = "sales-google"
+}
+resource "fairtier_connection" "google" {
+  name         = "sales-google"
+  display_name = "Sales Google"
+}
+resource "fairtier_pipeline" "sheet" {
+  name          = "budget"
+  source_type   = "google_sheets"
+  source_config = jsonencode({ spreadsheet_url_or_id = "1abc", range_names = ["Sheet1"] })
+  dataset_name  = "budget"
+  %s
+}
+`, conn)
+	}
+	addr := "fairtier_pipeline.sheet"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(true),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("connection_name"), knownvalue.StringExact("sales-google")),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("has_credentials"), knownvalue.Bool(true)),
+				},
+			},
+			{
+				Config: cfg(false),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("connection_name"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("has_credentials"), knownvalue.Bool(false)),
+				},
+			},
+		},
+	})
+}
+
+func TestTransformationAndWorkflow(t *testing.T) {
+	_, _, prov := fake(t)
+	cfg := func(schemas, steps string) string {
+		return prov + fmt.Sprintf(`
+resource "fairtier_pipeline" "orders" {
+  name          = "orders"
+  source_type   = "rest_api"
+  source_config = %s
+  dataset_name  = "shop"
+}
+resource "fairtier_transformation" "marts" {
+  name                   = "marts"
+  schemas                = %s
+  trigger_after_pipeline = fairtier_pipeline.orders.name
+}
+resource "fairtier_workflow" "nightly" {
+  name     = "nightly"
+  schedule = "0 2 * * *"
+  steps    = %s
+}
+`, restConfig, schemas, steps)
+	}
+	both := `[
+    { kind = "pipeline", target = fairtier_pipeline.orders.name },
+    { kind = "transformation", target = fairtier_transformation.marts.name },
+  ]`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(`["staging", "marts"]`, both),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("fairtier_transformation.marts", tfjsonpath.New("repo_ref"), knownvalue.StringExact("main")),
+					statecheck.ExpectKnownValue("fairtier_transformation.marts", tfjsonpath.New("schemas"),
+						knownvalue.ListExact([]knownvalue.Check{knownvalue.StringExact("staging"), knownvalue.StringExact("marts")})),
+					statecheck.ExpectKnownValue("fairtier_workflow.nightly", tfjsonpath.New("enabled"), knownvalue.Bool(true)),
+				},
+			},
+			{
+				Config: cfg(`["marts"]`, `[{ kind = "transformation", target = fairtier_transformation.marts.name }]`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("fairtier_transformation.marts", plancheck.ResourceActionUpdate),
+						plancheck.ExpectResourceAction("fairtier_workflow.nightly", plancheck.ResourceActionUpdate),
+					},
+				},
+			},
+			{ResourceName: "fairtier_transformation.marts", ImportState: true, ImportStateId: "marts", ImportStateVerify: true},
+			{ResourceName: "fairtier_workflow.nightly", ImportState: true, ImportStateId: "nightly", ImportStateVerify: true},
+		},
+	})
+}
+
+func TestDisabledTransformation(t *testing.T) {
+	_, _, prov := fake(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{{
+			Config: prov + `
+resource "fairtier_transformation" "t" {
+  name    = "paused"
+  enabled = false
+}
+`,
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue("fairtier_transformation.t", tfjsonpath.New("enabled"), knownvalue.Bool(false)),
+			},
+		}},
+	})
+}
+
+func TestSQLDatabaseNeedsBackend(t *testing.T) {
+	_, _, prov := fake(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{{
+			Config: prov + `
+resource "fairtier_pipeline" "db" {
+  name          = "crm"
+  source_type   = "sql_database"
+  source_config = jsonencode({ host = "db.example.com", database = "crm" })
+  dataset_name  = "crm"
+}
+`,
+			ExpectError: regexp.MustCompile(`sql_database needs an explicit backend`),
+		}},
+	})
+}
+
+func TestConnectionCreateNeedsGrant(t *testing.T) {
+	_, _, prov := fake(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{{
+			Config:      prov + `resource "fairtier_connection" "c" { name = "google" }`,
+			ExpectError: regexp.MustCompile(`A connection needs an authorization`),
+		}},
+	})
+}
+
+func TestImportRefusesInvalidName(t *testing.T) {
+	_, _, prov := fake(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{{
+			Config: prov + `resource "fairtier_workflow" "w" {
+  name  = "w"
+  steps = [{ kind = "pipeline", target = "p" }]
+}`,
+			ResourceName:  "fairtier_workflow.w",
+			ImportState:   true,
+			ImportStateId: "Not A Name",
+			ExpectError:   regexp.MustCompile(`Invalid import id`),
+		}},
+	})
+}
