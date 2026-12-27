@@ -13,7 +13,7 @@
 //   - CreatePipeline and CreateTransformation create enabled unless the
 //     request's optional enabled is false;
 //   - every save answers with the resource as stored, what a Get then
-//     answers (workspace-api 0.84.0 and later); with Legacy set, as an older
+//     answers (workspace-api 0.85.0 and later); with Legacy set, as an older
 //     workspace: UpdatePipeline answers without dlt_name and created_at,
 //     UpdateTransformation without created_at, CreatePipeline with the
 //     request's source_config as sent, and an update stores an empty
@@ -66,7 +66,7 @@ type Server struct {
 	token string
 
 	// Legacy makes the fake answer saves as a workspace-api older than
-	// 0.84.0 does (see the package comment). Set it before serving.
+	// 0.85.0 does (see the package comment). Set it before serving.
 	Legacy bool
 
 	mu              sync.Mutex

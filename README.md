@@ -12,11 +12,11 @@ works the same for a self-hosted workspace.
 > about a workspace is hidden in one client. Its schema may change without
 > notice until it is published.
 
-Built against workspace-api 0.84.0 (its Go module, at that tag), whose saves
+Built against workspace-api 0.85.0 (its Go module, at that tag), whose saves
 answer with the resource as stored: the provider takes a save's answer as its
 state, with no read after it. Older workspaces work too, at a cost:
 
-- before 0.84.0, an update's answer is not the stored resource, so the
+- before 0.85.0, an update's answer is not the stored resource, so the
   provider reads the pipeline or transformation back after it; a workflow's
   or connection's `display_name` with spaces around it reads back trimmed
   (a diff on every plan), and a pipeline updated through another client

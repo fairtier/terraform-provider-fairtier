@@ -37,7 +37,7 @@ func fake(t *testing.T) (*fakeserver.Server, *provider.Client, string) {
 	return fakeOf(t, false)
 }
 
-// fakeOf is fake answering as a workspace-api older than 0.84.0 when legacy
+// fakeOf is fake answering as a workspace-api older than 0.85.0 when legacy
 // is set (fakeserver.Server.Legacy).
 func fakeOf(t *testing.T, legacy bool) (*fakeserver.Server, *provider.Client, string) {
 	t.Helper()
@@ -50,10 +50,10 @@ func fakeOf(t *testing.T, legacy bool) (*fakeserver.Server, *provider.Client, st
 }
 
 // forEachWorkspace runs test against the fake as a current workspace and as
-// one older than 0.84.0, whose save answers the provider reads back.
+// one older than 0.85.0, whose save answers the provider reads back.
 func forEachWorkspace(t *testing.T, test func(t *testing.T, legacy bool)) {
 	t.Run("current", func(t *testing.T) { test(t, false) })
-	t.Run("before 0.84.0", func(t *testing.T) { test(t, true) })
+	t.Run("before 0.85.0", func(t *testing.T) { test(t, true) })
 }
 
 const restConfig = `jsonencode({

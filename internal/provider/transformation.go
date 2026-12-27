@@ -274,7 +274,7 @@ func transformationUpdateRequest(plan transformationModel, schemas []string, uid
 }
 
 // saved stores a save's answer, the transformation as the workspace now
-// holds it. An answer from a workspace older than 0.84.0 that is not the
+// holds it. An answer from a workspace older than 0.85.0 that is not the
 // stored transformation (storedAnswer) is read back instead.
 func (r *transformationResource) saved(ctx context.Context, t *transformationv1.Transformation, plan transformationModel, st interface {
 	Set(context.Context, any) diag.Diagnostics

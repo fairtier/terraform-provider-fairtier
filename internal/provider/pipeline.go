@@ -333,7 +333,7 @@ func pipelineUpdateRequest(plan pipelineModel, uid, version string) *pipelinev1.
 }
 
 // saved stores a save's answer, the pipeline as the workspace now holds it.
-// An answer from a workspace older than 0.84.0 that is not the stored
+// An answer from a workspace older than 0.85.0 that is not the stored
 // pipeline (storedAnswer) is read back instead.
 func (r *pipelineResource) saved(ctx context.Context, p *pipelinev1.Pipeline, plan pipelineModel, st interface {
 	Set(context.Context, any) diag.Diagnostics
