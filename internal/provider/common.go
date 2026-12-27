@@ -85,6 +85,16 @@ func scheduleValidators() []validator.String {
 		"must have no leading or trailing whitespace")}
 }
 
+// storedAnswer reports whether a save's answer is the resource as stored,
+// which the provider then takes as its state. workspace-api 0.84.0 and later
+// answer every save so (what a Get then reads, field for field). An older
+// one answers UpdatePipeline and UpdateTransformation with created_at unset
+// (and a pipeline's dlt_name too), so a zero created_at marks an answer to
+// read back instead.
+func storedAnswer(createdAt string) bool {
+	return createdAt != "" && createdAt != "0001-01-01T00:00:00Z"
+}
+
 func clientFrom(data any, diags *diag.Diagnostics) *Client {
 	if data == nil {
 		return nil

@@ -11,15 +11,19 @@
 //   - source_config is stored re-encoded (as Postgres JSONB does), so only a
 //     semantic comparison sees it unchanged;
 //   - CreatePipeline and CreateTransformation create enabled unless the
-//     request's optional enabled is false; UpdatePipeline answers without
-//     dlt_name and created_at, UpdateTransformation without created_at, as
-//     the real ones do;
+//     request's optional enabled is false;
+//   - every save answers with the resource as stored, what a Get then
+//     answers (workspace-api 0.84.0 and later); with Legacy set, as an older
+//     workspace: UpdatePipeline answers without dlt_name and created_at,
+//     UpdateTransformation without created_at, CreatePipeline with the
+//     request's source_config as sent, and an update stores an empty
+//     write_disposition empty, a workflow's display name trimmed;
 //   - a sql_database config without "backend" gets "pyarrow" on create, and
 //     keeps the stored backend on an update that leaves it out;
 //   - stored git credentials are not kept across a change of repo_url;
-//   - a write_disposition left empty on create is stored as "append", a
-//     repo_ref left empty as "main"; schemas are trimmed, lowercased and
-//     de-duplicated in order;
+//   - a write_disposition left empty is stored as "append", a repo_ref left
+//     empty as "main"; display names are kept as sent; schemas are trimmed,
+//     lowercased and de-duplicated in order;
 //   - deleting a pipeline archives it: GetPipeline by id still answers, with
 //     archived_at set, by slug it does not;
 //   - a delete that would leave a dangling reference is refused with
@@ -60,6 +64,10 @@ var slugRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 // Server is the fake workspace. Its zero value is not usable; call New.
 type Server struct {
 	token string
+
+	// Legacy makes the fake answer saves as a workspace-api older than
+	// 0.84.0 does (see the package comment). Set it before serving.
+	Legacy bool
 
 	mu              sync.Mutex
 	seq             int64
@@ -225,6 +233,15 @@ func defaultStr(v, def string) string {
 
 func trimSchedule(v string) string { return strings.Trim(v, " \t") }
 
+// workflowDisplayName is a workflow's display name as stored: as sent, or
+// trimmed by an older workspace.
+func (s *Server) workflowDisplayName(v string) string {
+	if s.Legacy {
+		return strings.TrimSpace(v)
+	}
+	return v
+}
+
 // --- lookups (callers hold s.mu) ---
 
 func (s *Server) livePipelineBySlug(slug string) *pipelineRow {
@@ -330,7 +347,11 @@ func (h *pipelines) CreatePipeline(_ context.Context, req *connect.Request[pipel
 	}
 	row.p.Version = s.nextVersion()
 	s.pipelines = append(s.pipelines, row)
-	return connect.NewResponse(&pipelinev1.CreatePipelineResponse{Pipeline: clonePipeline(row.p)}), nil
+	answer := clonePipeline(row.p)
+	if sent, err := jsonb(m.GetSourceConfig()); s.Legacy && err == nil && sent == row.p.GetSourceConfig() {
+		answer.SourceConfig = m.GetSourceConfig() // the request's, as sent
+	}
+	return connect.NewResponse(&pipelinev1.CreatePipelineResponse{Pipeline: answer}), nil
 }
 
 // setPipelineCredentials applies the credentials rules: a connection by slug
@@ -440,7 +461,10 @@ func (h *pipelines) UpdatePipeline(_ context.Context, req *connect.Request[pipel
 	p.SourceConfig = cfg
 	p.DatasetName = m.GetDatasetName()
 	p.Schedule = trimSchedule(m.GetSchedule())
-	p.WriteDisposition = m.GetWriteDisposition() // not defaulted on update, as the real service
+	p.WriteDisposition = defaultStr(m.GetWriteDisposition(), "append")
+	if s.Legacy {
+		p.WriteDisposition = m.GetWriteDisposition() // an older one stores it empty
+	}
 	p.MergeStrategy = m.GetMergeStrategy()
 	p.Enabled = m.GetEnabled()
 	if !proto.Equal(before, p) || creds != next.creds {
@@ -449,7 +473,9 @@ func (h *pipelines) UpdatePipeline(_ context.Context, req *connect.Request[pipel
 	}
 	row.p, row.creds = p, next.creds
 	answer := clonePipeline(p)
-	answer.DltName, answer.CreatedAt = "", "0001-01-01T00:00:00Z" // the real answer leaves these unset
+	if s.Legacy {
+		answer.DltName, answer.CreatedAt = "", "0001-01-01T00:00:00Z" // an older answer leaves these unset
+	}
 	return connect.NewResponse(&pipelinev1.UpdatePipelineResponse{Pipeline: answer}), nil
 }
 
@@ -637,7 +663,9 @@ func (h *transformations) UpdateTransformation(_ context.Context, req *connect.R
 	}
 	row.t, row.creds = t, creds
 	answer := cloneTransformation(t)
-	answer.CreatedAt = "0001-01-01T00:00:00Z"
+	if s.Legacy {
+		answer.CreatedAt = "0001-01-01T00:00:00Z"
+	}
 	return connect.NewResponse(&transformationv1.UpdateTransformationResponse{Transformation: answer}), nil
 }
 
@@ -729,7 +757,7 @@ func (h *workflows) CreateWorkflow(_ context.Context, req *connect.Request[workf
 	w := &workflowv1.Workflow{
 		Id:          s.newID(),
 		Slug:        m.GetSlug(),
-		DisplayName: strings.TrimSpace(defaultStr(m.GetDisplayName(), defaultStr(m.GetName(), m.GetSlug()))),
+		DisplayName: s.workflowDisplayName(defaultStr(m.GetDisplayName(), defaultStr(m.GetName(), m.GetSlug()))),
 		Description: m.GetDescription(),
 		Schedule:    trimSchedule(m.GetSchedule()),
 		Enabled:     m.Enabled == nil || m.GetEnabled(),
@@ -783,7 +811,7 @@ func (h *workflows) UpdateWorkflow(_ context.Context, req *connect.Request[workf
 		return nil, err
 	}
 	next := cloneWorkflow(w)
-	if dn := strings.TrimSpace(defaultStr(m.GetDisplayName(), m.GetName())); dn != "" {
+	if dn := s.workflowDisplayName(defaultStr(m.GetDisplayName(), m.GetName())); dn != "" {
 		next.DisplayName, next.Name = dn, dn
 	}
 	next.Description = m.GetDescription()

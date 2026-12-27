@@ -170,12 +170,14 @@ func (r *transformationResource) Create(ctx context.Context, req resource.Create
 	// A workspace-api before 0.83.0 ignores enabled on create: disable it
 	// with a second write there.
 	if created.GetEnabled() != plan.Enabled.ValueBool() {
-		if _, err := r.client.Transformations.UpdateTransformation(ctx, connect.NewRequest(transformationUpdateRequest(plan, schemas, created.GetId(), created.GetVersion()))); err != nil {
+		upd, err := r.client.Transformations.UpdateTransformation(ctx, connect.NewRequest(transformationUpdateRequest(plan, schemas, created.GetId(), created.GetVersion())))
+		if err != nil {
 			apiError(&resp.Diagnostics, "Setting enabled on new transformation", plan.Name.ValueString(), err)
 			return
 		}
+		created = upd.Msg.GetTransformation()
 	}
-	r.readInto(ctx, created.GetId(), plan, &resp.State, &resp.Diagnostics)
+	r.saved(ctx, created, plan, &resp.State, &resp.Diagnostics)
 }
 
 func (r *transformationResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -228,11 +230,12 @@ func (r *transformationResource) Update(ctx context.Context, req resource.Update
 	case plan.GitCredentials.IsNull() && !state.GitCredentials.IsNull():
 		upd.ClearGitCredentials = true
 	}
-	if _, err := r.client.Transformations.UpdateTransformation(ctx, connect.NewRequest(upd)); err != nil {
+	out, err := r.client.Transformations.UpdateTransformation(ctx, connect.NewRequest(upd))
+	if err != nil {
 		apiError(&resp.Diagnostics, "Updating transformation", plan.Name.ValueString(), err)
 		return
 	}
-	r.readInto(ctx, state.UID.ValueString(), plan, &resp.State, &resp.Diagnostics)
+	r.saved(ctx, out.Msg.GetTransformation(), plan, &resp.State, &resp.Diagnostics)
 }
 
 func (r *transformationResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -270,18 +273,22 @@ func transformationUpdateRequest(plan transformationModel, schemas []string, uid
 	}
 }
 
-// readInto reads the transformation back after a save: UpdateTransformation's
-// answer leaves created_at unset, and a Get is what the next plan compares.
-func (r *transformationResource) readInto(ctx context.Context, uid string, plan transformationModel, st interface {
+// saved stores a save's answer, the transformation as the workspace now
+// holds it. An answer from a workspace older than 0.84.0 that is not the
+// stored transformation (storedAnswer) is read back instead.
+func (r *transformationResource) saved(ctx context.Context, t *transformationv1.Transformation, plan transformationModel, st interface {
 	Set(context.Context, any) diag.Diagnostics
 }, diags *diag.Diagnostics,
 ) {
-	out, err := r.client.Transformations.GetTransformation(ctx, connect.NewRequest(&transformationv1.GetTransformationRequest{Id: uid}))
-	if err != nil {
-		apiError(diags, "Reading transformation after saving it", plan.Name.ValueString(), err)
-		return
+	if !storedAnswer(t.GetCreatedAt()) {
+		out, err := r.client.Transformations.GetTransformation(ctx, connect.NewRequest(&transformationv1.GetTransformationRequest{Id: t.GetId()}))
+		if err != nil {
+			apiError(diags, "Reading transformation after saving it", plan.Name.ValueString(), err)
+			return
+		}
+		t = out.Msg.GetTransformation()
 	}
-	m, d := transformationFromAPI(ctx, out.Msg.GetTransformation(), plan)
+	m, d := transformationFromAPI(ctx, t, plan)
 	diags.Append(d...)
 	m.GitCredentials = plan.GitCredentials
 	diags.Append(st.Set(ctx, m)...)
