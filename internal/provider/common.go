@@ -70,11 +70,48 @@ func versionAttribute(kind string) schema.StringAttribute {
 func displayNameAttribute(kind string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Description: "What the workspace console shows and renames; unique per workspace. The name when never set; " +
-			"removing it from the configuration keeps the current one.",
+			"removing it from the configuration keeps the current one. Kept as written: no spaces or other " +
+			"whitespace at its start or end, and not whitespace only.",
 		Optional:      true,
 		Computed:      true,
+		Validators:    []validator.String{displayNameValidator{}},
 		PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 	}
+}
+
+// displayNameValidator refuses a display name that starts or ends with
+// whitespace, or is only whitespace, at plan time. workspace-api 0.86.0 and
+// later refuse it too (INVALID_ARGUMENT on display_name), with the same
+// whitespace: what strings.TrimSpace removes. Older workspaces stored it as
+// sent (0.85.0) or trimmed it (before 0.85.0, for workflows and connections:
+// an apply that then failed as an inconsistent result), so refusing it here
+// gives every workspace version the same answer, before anything is written.
+type displayNameValidator struct{}
+
+func (displayNameValidator) Description(context.Context) string {
+	return "must have no leading or trailing whitespace and not be whitespace only"
+}
+
+func (v displayNameValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v displayNameValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	s := req.ConfigValue.ValueString()
+	trimmed := strings.TrimSpace(s)
+	if trimmed == s {
+		return
+	}
+	if trimmed == "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid display name",
+			fmt.Sprintf("display_name %q is only whitespace: write a name, or leave display_name out for the default.", s))
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Invalid display name",
+		fmt.Sprintf("display_name %q starts or ends with whitespace, which the workspace refuses: write %q.", s, trimmed))
 }
 
 // scheduleValidators refuses surrounding whitespace, which the workspace

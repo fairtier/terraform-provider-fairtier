@@ -17,11 +17,9 @@ answer with the resource as stored: the provider takes a save's answer as its
 state, with no read after it. Older workspaces work too, at a cost:
 
 - before 0.85.0, an update's answer is not the stored resource, so the
-  provider reads the pipeline or transformation back after it; a workflow's
-  or connection's `display_name` with spaces around it is stored trimmed, so
-  its apply fails ("Provider produced inconsistent result after apply"):
-  leave the spaces out there; and a pipeline updated through another client
-  without a `write_disposition` reads back with an empty one;
+  provider reads the pipeline or transformation back after it; and a
+  pipeline updated through another client without a `write_disposition`
+  reads back with an empty one;
 - before 0.83.0, a disabled pipeline or transformation is created enabled
   and disabled by a second write.
 
@@ -42,7 +40,11 @@ Every resource follows the same rules:
 - **The name is the identity.** `name` is a lowercase DNS label, unique per
   kind, fixed at create; it is the resource's id in Terraform, its file path
   in git, and what other resources refer to it by. Changing it replaces the
-  resource. `display_name` is the mutable label the console shows.
+  resource. `display_name` is the mutable label the console shows, kept as
+  written; one with whitespace at its start or end, or of whitespace only,
+  fails the plan (workspace-api 0.86.0 and later refuse it too; older ones
+  stored it padded, or trimmed it for workflows and connections, which made
+  the apply fail as an inconsistent result).
 - **Import by name:** `terraform import fairtier_pipeline.orders orders`, or an
   `import` block with `id = "orders"`.
 - **Updates are whole-state and versioned.** Every update sends the full
