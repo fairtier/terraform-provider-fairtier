@@ -498,7 +498,7 @@ resource "fairtier_pipeline" "db" {
 
 // A display name with whitespace at its start or end, or of whitespace only,
 // fails the plan for every kind, before anything is written: the workspace
-// refuses it (0.86.0 and later) or stored it otherwise than planned (older).
+// refuses it (0.87.0 and later) or stored it otherwise than planned (older).
 // Spaces inside it are kept as written.
 func TestDisplayNameRefusesSurroundingWhitespace(t *testing.T) {
 	_, _, prov := fake(t)
@@ -544,7 +544,7 @@ resource "fairtier_connection" "c" {
 		},
 	}
 	for kind, cfg := range configs {
-		for _, bad := range []string{`" Nightly"`, `"Nightly "`, `"   "`, `"Nightly\t"`} {
+		for _, bad := range []string{`" Nightly"`, `"Nightly "`, `"   "`, `"Nightly\t"`, `""`} {
 			t.Run(kind+" "+bad, func(t *testing.T) {
 				resource.UnitTest(t, resource.TestCase{
 					ProtoV6ProviderFactories: factories(),

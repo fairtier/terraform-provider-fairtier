@@ -42,9 +42,13 @@ Every resource follows the same rules:
   in git, and what other resources refer to it by. Changing it replaces the
   resource. `display_name` is the mutable label the console shows, kept as
   written; one with whitespace at its start or end, or of whitespace only,
-  fails the plan (workspace-api 0.86.0 and later refuse it too; older ones
+  fails the plan (workspace-api 0.87.0 and later refuse it too; older ones
   stored it padded, or trimmed it for workflows and connections, which made
-  the apply fail as an inconsistent result).
+  the apply fail as an inconsistent result). An empty one fails the plan
+  too: leave `display_name` out for the default. A name a workspace stored
+  padded before 0.87.0 still reads, imports and plans clean; the next update
+  of that resource needs `display_name` written without the spaces (for a
+  connection, a re-grant included).
 - **Import by name:** `terraform import fairtier_pipeline.orders orders`, or an
   `import` block with `id = "orders"`.
 - **Updates are whole-state and versioned.** Every update sends the full

@@ -79,8 +79,10 @@ func displayNameAttribute(kind string) schema.StringAttribute {
 	}
 }
 
-// displayNameValidator refuses a display name that starts or ends with
-// whitespace, or is only whitespace, at plan time. workspace-api 0.86.0 and
+// displayNameValidator refuses a display name that is empty, starts or ends
+// with whitespace, or is only whitespace, at plan time. An empty one would
+// get the default (the name) and fail the apply as an inconsistent result:
+// leaving display_name out is how to ask for the default. workspace-api 0.87.0 and
 // later refuse it too (INVALID_ARGUMENT on display_name), with the same
 // whitespace: what strings.TrimSpace removes. Older workspaces stored it as
 // sent (0.85.0) or trimmed it (before 0.85.0, for workflows and connections:
@@ -102,6 +104,11 @@ func (v displayNameValidator) ValidateString(ctx context.Context, req validator.
 	}
 	s := req.ConfigValue.ValueString()
 	trimmed := strings.TrimSpace(s)
+	if s == "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid display name",
+			"display_name is empty: write a name, or leave display_name out for the default.")
+		return
+	}
 	if trimmed == s {
 		return
 	}
