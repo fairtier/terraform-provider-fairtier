@@ -12,9 +12,18 @@ works the same for a self-hosted workspace.
 > about a workspace is hidden in one client. Its schema may change without
 > notice until it is published.
 
-Built against workspace-api 0.83.0 (its Go module, at that tag). With an
-older workspace a disabled pipeline or transformation is created enabled and
-disabled by a second write; 0.83.0 creates it paused.
+Built against workspace-api 0.85.0 (its Go module, at that tag), whose saves
+answer with the resource as stored: the provider takes a save's answer as its
+state, with no read after it. Older workspaces work too, at a cost:
+
+- before 0.85.0, an update's answer is not the stored resource, so the
+  provider reads the pipeline or transformation back after it; a workflow's
+  or connection's `display_name` with spaces around it is stored trimmed, so
+  its apply fails ("Provider produced inconsistent result after apply"):
+  leave the spaces out there; and a pipeline updated through another client
+  without a `write_disposition` reads back with an empty one;
+- before 0.83.0, a disabled pipeline or transformation is created enabled
+  and disabled by a second write.
 
 ## Resources
 

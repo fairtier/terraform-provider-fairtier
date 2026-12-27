@@ -34,11 +34,26 @@ func factories() map[string]func() (tfprotov6.ProviderServer, error) {
 // block that points at it.
 func fake(t *testing.T) (*fakeserver.Server, *provider.Client, string) {
 	t.Helper()
+	return fakeOf(t, false)
+}
+
+// fakeOf is fake answering as a workspace-api older than 0.85.0 when legacy
+// is set (fakeserver.Server.Legacy).
+func fakeOf(t *testing.T, legacy bool) (*fakeserver.Server, *provider.Client, string) {
+	t.Helper()
 	srv := fakeserver.New(fakeToken)
+	srv.Legacy = legacy
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	return srv, provider.NewClient(hs.URL, fakeToken, "test", nil),
 		fmt.Sprintf("provider \"fairtier\" {\n  url   = %q\n  token = %q\n}\n", hs.URL, fakeToken)
+}
+
+// forEachWorkspace runs test against the fake as a current workspace and as
+// one older than 0.85.0, whose save answers the provider reads back.
+func forEachWorkspace(t *testing.T, test func(t *testing.T, legacy bool)) {
+	t.Run("current", func(t *testing.T) { test(t, false) })
+	t.Run("before 0.85.0", func(t *testing.T) { test(t, true) })
 }
 
 const restConfig = `jsonencode({
@@ -47,7 +62,11 @@ const restConfig = `jsonencode({
   })`
 
 func TestPipelineLifecycle(t *testing.T) {
-	_, _, prov := fake(t)
+	forEachWorkspace(t, testPipelineLifecycle)
+}
+
+func testPipelineLifecycle(t *testing.T, legacy bool) {
+	_, _, prov := fakeOf(t, legacy)
 	cfg := func(display, schedule string, enabled bool) string {
 		return prov + fmt.Sprintf(`
 resource "fairtier_pipeline" "orders" {
@@ -256,7 +275,11 @@ resource "fairtier_pipeline" "sheet" {
 }
 
 func TestTransformationAndWorkflow(t *testing.T) {
-	_, _, prov := fake(t)
+	forEachWorkspace(t, testTransformationAndWorkflow)
+}
+
+func testTransformationAndWorkflow(t *testing.T, legacy bool) {
+	_, _, prov := fakeOf(t, legacy)
 	cfg := func(schemas, steps string) string {
 		return prov + fmt.Sprintf(`
 resource "fairtier_pipeline" "orders" {
@@ -309,7 +332,11 @@ resource "fairtier_workflow" "nightly" {
 }
 
 func TestDisabledTransformation(t *testing.T) {
-	_, _, prov := fake(t)
+	forEachWorkspace(t, testDisabledTransformation)
+}
+
+func testDisabledTransformation(t *testing.T, legacy bool) {
+	_, _, prov := fakeOf(t, legacy)
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories(),
 		Steps: []resource.TestStep{{
@@ -466,5 +493,36 @@ resource "fairtier_pipeline" "db" {
 				ExpectError: regexp.MustCompile(`sql_database needs an explicit backend`),
 			},
 		},
+	})
+}
+
+// A workflow's display name is kept as written, surrounding spaces included,
+// so a plan with them applies and plans again with no changes.
+func TestWorkflowDisplayNameKeptAsWritten(t *testing.T) {
+	_, _, prov := fake(t)
+	addr := "fairtier_workflow.w"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{{
+			Config: prov + `
+resource "fairtier_pipeline" "p" {
+  name          = "p"
+  source_type   = "rest_api"
+  source_config = ` + restConfig + `
+  dataset_name  = "shop"
+}
+resource "fairtier_workflow" "w" {
+  name         = "w"
+  display_name = " Nightly "
+  steps        = [{ kind = "pipeline", target = fairtier_pipeline.p.name }]
+}
+`,
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("display_name"), knownvalue.StringExact(" Nightly ")),
+			},
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+			},
+		}},
 	})
 }

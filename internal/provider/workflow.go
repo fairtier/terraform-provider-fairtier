@@ -6,8 +6,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -127,14 +125,8 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		apiError(&resp.Diagnostics, "Creating workflow", plan.Name.ValueString(), err)
 		return
 	}
-	created := out.Msg.GetWorkflow()
-	// Saved from here on: record it first, so a failed read leaves it in
-	// state rather than orphaned in the workspace.
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathID, created.GetSlug())...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathName, created.GetSlug())...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("uid"), created.GetId())...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("version"), created.GetVersion())...)
-	r.readInto(ctx, created.GetId(), plan.Name.ValueString(), &resp.State, &resp.Diagnostics)
+	// The answer is the workflow as stored, step targets by name included.
+	resp.Diagnostics.Append(resp.State.Set(ctx, workflowFromAPI(out.Msg.GetWorkflow()))...)
 }
 
 func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -174,7 +166,7 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	_, err := r.client.Workflows.UpdateWorkflow(ctx, connect.NewRequest(&workflowv1.UpdateWorkflowRequest{
+	out, err := r.client.Workflows.UpdateWorkflow(ctx, connect.NewRequest(&workflowv1.UpdateWorkflowRequest{
 		Id:              state.UID.ValueString(),
 		Slug:            state.Name.ValueString(),
 		ExpectedVersion: state.Version.ValueString(),
@@ -188,22 +180,7 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		apiError(&resp.Diagnostics, "Updating workflow", plan.Name.ValueString(), err)
 		return
 	}
-	r.readInto(ctx, state.UID.ValueString(), plan.Name.ValueString(), &resp.State, &resp.Diagnostics)
-}
-
-// readInto reads the workflow back after a save rather than trusting the
-// save's answer, as the other resources do: a Get is what the next plan
-// compares against.
-func (r *workflowResource) readInto(ctx context.Context, uid, name string, st interface {
-	Set(context.Context, any) diag.Diagnostics
-}, diags *diag.Diagnostics,
-) {
-	out, err := r.client.Workflows.GetWorkflow(ctx, connect.NewRequest(&workflowv1.GetWorkflowRequest{Id: uid}))
-	if err != nil {
-		apiError(diags, "Reading workflow after saving it", name, err)
-		return
-	}
-	diags.Append(st.Set(ctx, workflowFromAPI(out.Msg.GetWorkflow()))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, workflowFromAPI(out.Msg.GetWorkflow()))...)
 }
 
 func (r *workflowResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

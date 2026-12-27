@@ -107,7 +107,7 @@ func (r *pipelineResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"write_disposition": schema.StringAttribute{
 				Description: `How a run writes its rows: "append", "replace" or "merge".`,
 				Optional:    true, Computed: true, Default: stringdefault.StaticString("append"),
-				Validators: []validator.String{stringvalidator.OneOf("", "append", "replace", "merge")},
+				Validators: []validator.String{stringvalidator.OneOf("append", "replace", "merge")},
 			},
 			"merge_strategy": schema.StringAttribute{
 				Description: `dlt's merge strategy for write_disposition "merge"; empty is dlt's default (delete-insert).`,
@@ -221,12 +221,14 @@ func (r *pipelineResource) Create(ctx context.Context, req resource.CreateReques
 	// A workspace-api before 0.83.0 ignores enabled on create: disable it
 	// with a second write there.
 	if created.GetEnabled() != plan.Enabled.ValueBool() {
-		if _, err := r.client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(pipelineUpdateRequest(plan, created.GetId(), created.GetVersion()))); err != nil {
+		upd, err := r.client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(pipelineUpdateRequest(plan, created.GetId(), created.GetVersion())))
+		if err != nil {
 			apiError(&resp.Diagnostics, "Setting enabled on new pipeline", plan.Name.ValueString(), err)
 			return
 		}
+		created = upd.Msg.GetPipeline()
 	}
-	r.readInto(ctx, created.GetId(), plan, &resp.State, &resp.Diagnostics)
+	r.saved(ctx, created.GetId(), created, plan, &resp.State, &resp.Diagnostics)
 }
 
 func (r *pipelineResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -285,11 +287,12 @@ func (r *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 		// set leaves whatever the workspace holds.
 		upd.ClearCredentials = true
 	}
-	if _, err := r.client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(upd)); err != nil {
+	out, err := r.client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(upd))
+	if err != nil {
 		apiError(&resp.Diagnostics, "Updating pipeline", plan.Name.ValueString(), err)
 		return
 	}
-	r.readInto(ctx, state.UID.ValueString(), plan, &resp.State, &resp.Diagnostics)
+	r.saved(ctx, state.UID.ValueString(), out.Msg.GetPipeline(), plan, &resp.State, &resp.Diagnostics)
 }
 
 func (r *pipelineResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -329,19 +332,23 @@ func pipelineUpdateRequest(plan pipelineModel, uid, version string) *pipelinev1.
 	}
 }
 
-// readInto reads the pipeline back after a save and stores it. The save's own
-// answer is not used: it echoes the request's source_config rather than the
-// stored one, and UpdatePipeline's leaves dlt_name and created_at unset.
-func (r *pipelineResource) readInto(ctx context.Context, uid string, plan pipelineModel, st interface {
+// saved stores a save's answer, the pipeline as the workspace now holds it.
+// An answer from a workspace older than 0.85.0 that is not the stored
+// pipeline (storedAnswer) is read back instead, by uid, the pipeline's id as
+// the provider already knows it.
+func (r *pipelineResource) saved(ctx context.Context, uid string, p *pipelinev1.Pipeline, plan pipelineModel, st interface {
 	Set(context.Context, any) diag.Diagnostics
 }, diags *diag.Diagnostics,
 ) {
-	out, err := r.client.Pipelines.GetPipeline(ctx, connect.NewRequest(&pipelinev1.GetPipelineRequest{Id: uid}))
-	if err != nil {
-		apiError(diags, "Reading pipeline after saving it", plan.Name.ValueString(), err)
-		return
+	if !storedAnswer(p.GetCreatedAt()) {
+		out, err := r.client.Pipelines.GetPipeline(ctx, connect.NewRequest(&pipelinev1.GetPipelineRequest{Id: uid}))
+		if err != nil {
+			apiError(diags, "Reading pipeline after saving it", plan.Name.ValueString(), err)
+			return
+		}
+		p = out.Msg.GetPipeline()
 	}
-	m := pipelineFromAPI(out.Msg.GetPipeline(), plan)
+	m := pipelineFromAPI(p, plan)
 	// What was just written is what the configuration says.
 	m.SourceCredentials = plan.SourceCredentials
 	diags.Append(st.Set(ctx, m)...)
