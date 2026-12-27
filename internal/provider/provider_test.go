@@ -496,29 +496,74 @@ resource "fairtier_pipeline" "db" {
 	})
 }
 
-// A workflow's display name is kept as written, surrounding spaces included,
-// so a plan with them applies and plans again with no changes.
-func TestWorkflowDisplayNameKeptAsWritten(t *testing.T) {
+// A display name with whitespace at its start or end, or of whitespace only,
+// fails the plan for every kind, before anything is written: the workspace
+// refuses it (0.87.0 and later) or stored it otherwise than planned (older).
+// Spaces inside it are kept as written.
+func TestDisplayNameRefusesSurroundingWhitespace(t *testing.T) {
 	_, _, prov := fake(t)
-	addr := "fairtier_workflow.w"
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(),
-		Steps: []resource.TestStep{{
-			Config: prov + `
+	pipeline := func(display string) string {
+		return `
 resource "fairtier_pipeline" "p" {
   name          = "p"
+  display_name  = ` + display + `
   source_type   = "rest_api"
   source_config = ` + restConfig + `
   dataset_name  = "shop"
 }
+`
+	}
+	configs := map[string]func(string) string{
+		"pipeline": pipeline,
+		"transformation": func(display string) string {
+			return `
+resource "fairtier_transformation" "t" {
+  name         = "t"
+  display_name = ` + display + `
+}
+`
+		},
+		"workflow": func(display string) string {
+			return pipeline(`"P"`) + `
 resource "fairtier_workflow" "w" {
   name         = "w"
-  display_name = " Nightly "
+  display_name = ` + display + `
   steps        = [{ kind = "pipeline", target = fairtier_pipeline.p.name }]
 }
-`,
+`
+		},
+		"connection": func(display string) string {
+			return `
+resource "fairtier_connection" "c" {
+  name            = "c"
+  type            = "google"
+  display_name    = ` + display + `
+  google_grant_id = "g"
+}
+`
+		},
+	}
+	for kind, cfg := range configs {
+		for _, bad := range []string{`" Nightly"`, `"Nightly "`, `"   "`, `"Nightly\t"`, `""`} {
+			t.Run(kind+" "+bad, func(t *testing.T) {
+				resource.UnitTest(t, resource.TestCase{
+					ProtoV6ProviderFactories: factories(),
+					Steps: []resource.TestStep{{
+						Config:      prov + cfg(bad),
+						ExpectError: regexp.MustCompile(`Invalid display name`),
+					}},
+				})
+			})
+		}
+	}
+
+	addr := "fairtier_workflow.w"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{{
+			Config: prov + configs["workflow"](`"Nightly  run"`),
 			ConfigStateChecks: []statecheck.StateCheck{
-				statecheck.ExpectKnownValue(addr, tfjsonpath.New("display_name"), knownvalue.StringExact(" Nightly ")),
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("display_name"), knownvalue.StringExact("Nightly  run")),
 			},
 			ConfigPlanChecks: resource.ConfigPlanChecks{
 				PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
