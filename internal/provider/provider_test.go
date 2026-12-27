@@ -438,3 +438,33 @@ resource "fairtier_workflow" "w" {
 		}},
 	})
 }
+
+func TestSQLDatabaseBackendNullAndReplace(t *testing.T) {
+	_, _, prov := fake(t)
+	cfg := func(typ, config string) string {
+		return prov + fmt.Sprintf(`
+resource "fairtier_pipeline" "db" {
+  name          = "crm"
+  source_type   = %q
+  source_config = %s
+  dataset_name  = "crm"
+}
+`, typ, config)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{
+				// null is absent to the workspace.
+				Config:      cfg("sql_database", `jsonencode({ host = "db.example.com", database = "crm", backend = null })`),
+				ExpectError: regexp.MustCompile(`sql_database needs an explicit backend`),
+			},
+			{Config: cfg("rest_api", restConfig)},
+			{
+				// A replace creates: the workspace would fill the backend in.
+				Config:      cfg("sql_database", `jsonencode({ host = "db.example.com", database = "crm" })`),
+				ExpectError: regexp.MustCompile(`sql_database needs an explicit backend`),
+			},
+		},
+	})
+}

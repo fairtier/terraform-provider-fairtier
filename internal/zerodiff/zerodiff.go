@@ -154,6 +154,11 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	c := provider.NewClient(o.URL, o.Token, "terraform-provider-fairtier-zerodiff", nil)
 	rs, err := List(ctx, c)
 	if err != nil {
+		if code := connect.CodeOf(err); !o.Verbose && (code == connect.CodeUnavailable || code == connect.CodeUnknown) {
+			// A transport error names the address it dialled (an IP the
+			// log masks nowhere): the code alone.
+			return nil, fmt.Errorf("reading the workspace: %s (run with -verbose locally for the cause)", code)
+		}
 		return nil, errors.New(redact(err.Error(), o.URL, o.Token))
 	}
 	res := &Result{Resources: rs}

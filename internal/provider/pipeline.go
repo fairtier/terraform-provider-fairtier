@@ -152,11 +152,13 @@ func (r *pipelineResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 		plan.SourceConfig.IsUnknown() || plan.SourceConfig.IsNull() || hasBackend(plan.SourceConfig.ValueString()) {
 		return
 	}
-	creating := req.State.Raw.IsNull()
-	if !creating {
+	if !req.State.Raw.IsNull() && len(resp.RequiresReplace) == 0 {
+		// An update: the workspace keeps a stored backend only for a
+		// sql_database pipeline that has one. (A replace is a create.)
 		var state pipelineModel
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-		if resp.Diagnostics.HasError() || !hasBackend(state.SourceConfig.ValueString()) {
+		if resp.Diagnostics.HasError() || state.SourceType.ValueString() != "sql_database" ||
+			!hasBackend(state.SourceConfig.ValueString()) {
 			return
 		}
 	}
@@ -170,8 +172,9 @@ func hasBackend(config string) bool {
 	if err := json.Unmarshal([]byte(config), &m); err != nil {
 		return true // not ours to judge: jsontypes reports invalid JSON itself
 	}
-	_, ok := m["backend"]
-	return ok
+	// Null is absent to the workspace, as it is here.
+	v, ok := m["backend"]
+	return ok && v != nil
 }
 
 func (r *pipelineResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -219,7 +222,7 @@ func (r *pipelineResource) Create(ctx context.Context, req resource.CreateReques
 	// with a second write there.
 	if created.GetEnabled() != plan.Enabled.ValueBool() {
 		if _, err := r.client.Pipelines.UpdatePipeline(ctx, connect.NewRequest(pipelineUpdateRequest(plan, created.GetId(), created.GetVersion()))); err != nil {
-			apiError(&resp.Diagnostics, "Disabling new pipeline", plan.Name.ValueString(), err)
+			apiError(&resp.Diagnostics, "Setting enabled on new pipeline", plan.Name.ValueString(), err)
 			return
 		}
 	}

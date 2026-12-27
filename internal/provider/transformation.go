@@ -171,7 +171,7 @@ func (r *transformationResource) Create(ctx context.Context, req resource.Create
 	// with a second write there.
 	if created.GetEnabled() != plan.Enabled.ValueBool() {
 		if _, err := r.client.Transformations.UpdateTransformation(ctx, connect.NewRequest(transformationUpdateRequest(plan, schemas, created.GetId(), created.GetVersion()))); err != nil {
-			apiError(&resp.Diagnostics, "Disabling new transformation", plan.Name.ValueString(), err)
+			apiError(&resp.Diagnostics, "Setting enabled on new transformation", plan.Name.ValueString(), err)
 			return
 		}
 	}

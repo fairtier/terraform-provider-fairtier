@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -126,7 +127,14 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		apiError(&resp.Diagnostics, "Creating workflow", plan.Name.ValueString(), err)
 		return
 	}
-	r.readInto(ctx, out.Msg.GetWorkflow().GetId(), plan.Name.ValueString(), &resp.State, &resp.Diagnostics)
+	created := out.Msg.GetWorkflow()
+	// Saved from here on: record it first, so a failed read leaves it in
+	// state rather than orphaned in the workspace.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathID, created.GetSlug())...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathName, created.GetSlug())...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("uid"), created.GetId())...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("version"), created.GetVersion())...)
+	r.readInto(ctx, created.GetId(), plan.Name.ValueString(), &resp.State, &resp.Diagnostics)
 }
 
 func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {

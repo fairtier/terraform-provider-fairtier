@@ -55,7 +55,10 @@ Every resource follows the same rules:
   state as you gave them (marked sensitive: protect your state), and the
   workspace's keyed fingerprint of what it holds shows a change made outside
   Terraform as a diff. Leaving them unset keeps whatever the workspace holds;
-  removing them from a configuration that set them drops them.
+  removing them from a configuration that set them drops them. Moving a
+  transformation's `repo_url` to another repository needs its
+  `git_credentials` in the configuration: the workspace does not keep stored
+  ones for another repository.
 
 ## Use
 

@@ -75,7 +75,7 @@ jobs:
     # code it runs, and a pull request's code is not reviewed yet (a branch
     # anyone with write access, or a bot, pushed). It runs on master, daily
     # and by hand, and a diff it finds is fixed in the next PR.
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     # One run at a time against the shared workspace; a queued run waits
     # rather than cancelling one that is half way through creating things.
     concurrency:
