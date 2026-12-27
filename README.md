@@ -18,8 +18,9 @@ state, with no read after it. Older workspaces work too, at a cost:
 
 - before 0.85.0, an update's answer is not the stored resource, so the
   provider reads the pipeline or transformation back after it; a workflow's
-  or connection's `display_name` with spaces around it reads back trimmed
-  (a diff on every plan), and a pipeline updated through another client
+  or connection's `display_name` with spaces around it is stored trimmed, so
+  its apply fails ("Provider produced inconsistent result after apply"):
+  leave the spaces out there; and a pipeline updated through another client
   without a `write_disposition` reads back with an empty one;
 - before 0.83.0, a disabled pipeline or transformation is created enabled
   and disabled by a second write.

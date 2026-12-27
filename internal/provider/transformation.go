@@ -177,7 +177,7 @@ func (r *transformationResource) Create(ctx context.Context, req resource.Create
 		}
 		created = upd.Msg.GetTransformation()
 	}
-	r.saved(ctx, created, plan, &resp.State, &resp.Diagnostics)
+	r.saved(ctx, created.GetId(), created, plan, &resp.State, &resp.Diagnostics)
 }
 
 func (r *transformationResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -235,7 +235,7 @@ func (r *transformationResource) Update(ctx context.Context, req resource.Update
 		apiError(&resp.Diagnostics, "Updating transformation", plan.Name.ValueString(), err)
 		return
 	}
-	r.saved(ctx, out.Msg.GetTransformation(), plan, &resp.State, &resp.Diagnostics)
+	r.saved(ctx, state.UID.ValueString(), out.Msg.GetTransformation(), plan, &resp.State, &resp.Diagnostics)
 }
 
 func (r *transformationResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -275,13 +275,13 @@ func transformationUpdateRequest(plan transformationModel, schemas []string, uid
 
 // saved stores a save's answer, the transformation as the workspace now
 // holds it. An answer from a workspace older than 0.85.0 that is not the
-// stored transformation (storedAnswer) is read back instead.
-func (r *transformationResource) saved(ctx context.Context, t *transformationv1.Transformation, plan transformationModel, st interface {
+// stored transformation (storedAnswer) is read back instead, by uid.
+func (r *transformationResource) saved(ctx context.Context, uid string, t *transformationv1.Transformation, plan transformationModel, st interface {
 	Set(context.Context, any) diag.Diagnostics
 }, diags *diag.Diagnostics,
 ) {
 	if !storedAnswer(t.GetCreatedAt()) {
-		out, err := r.client.Transformations.GetTransformation(ctx, connect.NewRequest(&transformationv1.GetTransformationRequest{Id: t.GetId()}))
+		out, err := r.client.Transformations.GetTransformation(ctx, connect.NewRequest(&transformationv1.GetTransformationRequest{Id: uid}))
 		if err != nil {
 			apiError(diags, "Reading transformation after saving it", plan.Name.ValueString(), err)
 			return

@@ -228,7 +228,7 @@ func (r *pipelineResource) Create(ctx context.Context, req resource.CreateReques
 		}
 		created = upd.Msg.GetPipeline()
 	}
-	r.saved(ctx, created, plan, &resp.State, &resp.Diagnostics)
+	r.saved(ctx, created.GetId(), created, plan, &resp.State, &resp.Diagnostics)
 }
 
 func (r *pipelineResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -292,7 +292,7 @@ func (r *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 		apiError(&resp.Diagnostics, "Updating pipeline", plan.Name.ValueString(), err)
 		return
 	}
-	r.saved(ctx, out.Msg.GetPipeline(), plan, &resp.State, &resp.Diagnostics)
+	r.saved(ctx, state.UID.ValueString(), out.Msg.GetPipeline(), plan, &resp.State, &resp.Diagnostics)
 }
 
 func (r *pipelineResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -334,13 +334,14 @@ func pipelineUpdateRequest(plan pipelineModel, uid, version string) *pipelinev1.
 
 // saved stores a save's answer, the pipeline as the workspace now holds it.
 // An answer from a workspace older than 0.85.0 that is not the stored
-// pipeline (storedAnswer) is read back instead.
-func (r *pipelineResource) saved(ctx context.Context, p *pipelinev1.Pipeline, plan pipelineModel, st interface {
+// pipeline (storedAnswer) is read back instead, by uid, the pipeline's id as
+// the provider already knows it.
+func (r *pipelineResource) saved(ctx context.Context, uid string, p *pipelinev1.Pipeline, plan pipelineModel, st interface {
 	Set(context.Context, any) diag.Diagnostics
 }, diags *diag.Diagnostics,
 ) {
 	if !storedAnswer(p.GetCreatedAt()) {
-		out, err := r.client.Pipelines.GetPipeline(ctx, connect.NewRequest(&pipelinev1.GetPipelineRequest{Id: p.GetId()}))
+		out, err := r.client.Pipelines.GetPipeline(ctx, connect.NewRequest(&pipelinev1.GetPipelineRequest{Id: uid}))
 		if err != nil {
 			apiError(diags, "Reading pipeline after saving it", plan.Name.ValueString(), err)
 			return
