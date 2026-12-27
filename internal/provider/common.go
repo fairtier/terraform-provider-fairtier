@@ -71,7 +71,7 @@ func displayNameAttribute(kind string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Description: "What the workspace console shows and renames; unique per workspace. The name when never set; " +
 			"removing it from the configuration keeps the current one. Kept as written: no spaces or other " +
-			"whitespace at its start or end, and not whitespace only.",
+			"whitespace at its start or end, and not empty or whitespace only.",
 		Optional:      true,
 		Computed:      true,
 		Validators:    []validator.String{displayNameValidator{}},
@@ -91,7 +91,7 @@ func displayNameAttribute(kind string) schema.StringAttribute {
 type displayNameValidator struct{}
 
 func (displayNameValidator) Description(context.Context) string {
-	return "must have no leading or trailing whitespace and not be whitespace only"
+	return "must not be empty, have leading or trailing whitespace, or be whitespace only"
 }
 
 func (v displayNameValidator) MarkdownDescription(ctx context.Context) string {
