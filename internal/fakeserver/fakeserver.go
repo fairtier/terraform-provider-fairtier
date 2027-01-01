@@ -139,7 +139,7 @@ func (s *Server) authInterceptor() connect.UnaryInterceptorFunc {
 // allowlist workspace-api enforces, from the module at the version go.mod
 // pins, so the fake cannot drift from it. Of it the fake serves the Get and
 // List of its four services; the rest (warehouses, the catalog) it does not
-// mount, so those answer as not found whatever the token.
+// mount, so those answer HTTP 404 (unimplemented) whatever the token.
 func isRead(procedure string) bool { return inspectscope.Allows(procedure) }
 
 func (s *Server) nextVersion() string {
