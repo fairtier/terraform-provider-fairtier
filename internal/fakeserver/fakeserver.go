@@ -27,7 +27,10 @@
 //   - deleting a pipeline archives it: GetPipeline by id still answers, with
 //     archived_at set, by slug it does not;
 //   - a delete that would leave a dangling reference is refused with
-//     FAILED_PRECONDITION and a pipeline.v1.InUse detail.
+//     FAILED_PRECONDITION and a pipeline.v1.InUse detail;
+//   - with InspectToken set, that bearer is a workspace:inspect token
+//     (workspace-api 0.109.0 and later): admitted on the Get and List RPCs
+//     but the worker's, refused with PERMISSION_DENIED on everything else.
 //
 // It is not a model of everything: no git mirror, no runs, no worker.
 package fakeserver
@@ -69,6 +72,11 @@ type Server struct {
 	// 0.85.0 does (see the package comment). Set it before serving.
 	Legacy bool
 
+	// InspectToken, when set, is a second bearer the fake accepts, as a
+	// workspace:inspect token: on reads only (see the package comment).
+	// Set it before the first request.
+	InspectToken string
+
 	mu              sync.Mutex
 	seq             int64
 	ids             int64
@@ -105,12 +113,33 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) authInterceptor() connect.UnaryInterceptorFunc {
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if req.Header().Get("Authorization") != "Bearer "+s.token {
+			switch req.Header().Get("Authorization") {
+			case "Bearer " + s.token:
+			case "Bearer " + s.InspectToken:
+				if s.InspectToken == "" {
+					return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("invalid token"))
+				}
+				if !isRead(req.Spec().Procedure) {
+					return nil, connect.NewError(connect.CodePermissionDenied,
+						fmt.Errorf("a workspace:inspect token only reads; this call needs a workspace:manage token"))
+				}
+			default:
 				return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("invalid token"))
 			}
 			return next(ctx, req)
 		}
 	}
+}
+
+// isRead reports whether a procedure ("/<service>/<method>") of the four
+// services is one an inspect token may call: their Get and List RPCs, less
+// the worker's (GetPendingSourceTests, Get*Configs), which no token may call.
+func isRead(procedure string) bool {
+	method := procedure[strings.LastIndex(procedure, "/")+1:]
+	if method == "GetPendingSourceTests" || strings.HasSuffix(method, "Configs") {
+		return false
+	}
+	return strings.HasPrefix(method, "Get") || strings.HasPrefix(method, "List")
 }
 
 func (s *Server) nextVersion() string {

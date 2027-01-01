@@ -88,7 +88,7 @@ terraform {
 provider "fairtier" {
   url   = "https://api.workspace.example.com"
   token = var.fairtier_token # a workspace access token with workspace:manage
-}
+}                            # (or workspace:inspect, to plan only)
 
 resource "fairtier_pipeline" "orders" {
   name         = "orders"
@@ -122,6 +122,33 @@ minted by a workspace administrator in the workspace console (a token the
 workspace owns, for CI, outlives the person who made it). Access tokens exist
 only while the workspace runs with MCP enabled (`MCP_ENABLED`); without it the
 API accepts no token at all.
+
+### Plan-only CI: a token that cannot write
+
+A job that only plans (`terraform plan` on a pull request, a drift check, a
+refresh, an `import`) does not need a token that can delete. Give it a token
+with the `workspace:inspect` scope instead (workspace-api 0.109.0 and later;
+the console's AI agents page offers it as *Read through the API*): the
+workspace accepts it on every read the provider makes (the `Get` calls of
+pipelines, transformations, workflows and connections, and the check's
+`List` calls) and refuses
+every write with `PERMISSION_DENIED`, so an `apply` with it fails at the
+first change and changes nothing. Keep the `workspace:manage` token for the
+job that applies, on the default branch.
+
+```yaml
+# GitHub Actions: plan on pull requests with the read-only token.
+- run: terraform plan -input=false -lock=false
+  env:
+    FAIRTIER_URL: ${{ secrets.FAIRTIER_URL }}
+    FAIRTIER_TOKEN: ${{ secrets.FAIRTIER_INSPECT_TOKEN }}
+```
+
+A pull request's code runs with whatever token its job holds, so a
+read-only token still reads every definition in the workspace and the
+files of its repositories; treat it as a secret. The
+provider's own zero-diff check below reads only, and its test runs it with
+an inspect token.
 
 Since nothing is published, install the provider from source with a
 `dev_overrides` entry in your CLI configuration:
@@ -165,7 +192,9 @@ FAIRTIER_URL=https://api.workspace.example.com FAIRTIER_TOKEN=ftw_... \
 ```
 
 Its report is written for a public CI log: counts, kinds and the names of the
-attributes that differ, never values; `-verbose` adds resource names.
+attributes that differ, never values; `-verbose` adds resource names. It only
+reads, so a `workspace:inspect` token is enough for it; the acceptance test
+below writes and needs `workspace:manage`.
 
 The acceptance test then creates, updates in place, re-plans to nothing,
 imports and destroys a throwaway pipeline and workflow (names starting
