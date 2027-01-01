@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -106,6 +107,63 @@ resource "fairtier_pipeline" "orders" {
 				ImportState:       true,
 				ImportStateId:     "orders",
 				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// A workspace:inspect token is enough for everything that only reads: a
+// refresh, a plan and an import. An apply that would write is refused by the
+// workspace, and says why.
+func TestInspectTokenPlansButCannotApply(t *testing.T) {
+	const inspectToken = "ftw_inspect"
+	srv, _, manage := fake(t)
+	srv.InspectToken = inspectToken
+	inspect := strings.Replace(manage, fakeToken, inspectToken, 1)
+	res := func(display string) string {
+		return fmt.Sprintf(`
+resource "fairtier_pipeline" "orders" {
+  name          = "orders"
+  display_name  = %q
+  source_type   = "rest_api"
+  source_config = %s
+  dataset_name  = "shop"
+  enabled       = false
+}
+`, display, restConfig)
+	}
+	addr := "fairtier_pipeline.orders"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			// Created with a manage token.
+			{Config: manage + res("Orders")},
+			// Refreshed and planned with an inspect token: nothing to do.
+			{
+				Config:   inspect + res("Orders"),
+				PlanOnly: true,
+			},
+			// A change plans as an update, and the apply is refused.
+			{
+				Config: inspect + res("Orders (shop)"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				ExpectError: regexp.MustCompile(`permission_denied: a workspace:inspect`),
+			},
+			// Imported with an inspect token.
+			{
+				Config:            inspect + res("Orders"),
+				ResourceName:      addr,
+				ImportState:       true,
+				ImportStateId:     "orders",
+				ImportStateVerify: true,
+			},
+			// The refused apply changed nothing; the test's own destroy
+			// then runs with the manage token of this last step.
+			{
+				Config:   manage + res("Orders"),
+				PlanOnly: true,
 			},
 		},
 	})

@@ -21,7 +21,12 @@ import (
 	"github.com/fairtier/terraform-provider-fairtier/internal/zerodiff"
 )
 
-const token = "ftw_zerodiff"
+const (
+	token = "ftw_zerodiff"
+	// The check reads only, so it runs with a workspace:inspect token: a
+	// write it ever made would fail here.
+	inspectToken = "ftw_zerodiff_inspect"
+)
 
 // buildProvider builds the provider binary into a fresh directory.
 func buildProvider(t *testing.T) string {
@@ -87,6 +92,7 @@ func TestZeroDiffAgainstFake(t *testing.T) {
 				t.Skipf("%s is not on PATH", bin)
 			}
 			srv := fakeserver.New(token)
+			srv.InspectToken = inspectToken
 			hs := httptest.NewServer(srv.Handler())
 			defer hs.Close()
 			seed(t, srv, provider.NewClient(hs.URL, token, "test", nil))
@@ -94,7 +100,7 @@ func TestZeroDiffAgainstFake(t *testing.T) {
 			var out strings.Builder
 			res, err := zerodiff.Run(context.Background(), zerodiff.Options{
 				Binary: path, ProviderDir: providerDir, WorkDir: t.TempDir(),
-				URL: hs.URL, Token: token, Verbose: true, Out: &out,
+				URL: hs.URL, Token: inspectToken, Verbose: true, Out: &out,
 			})
 			t.Log(out.String())
 			if err != nil {
