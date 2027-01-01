@@ -29,8 +29,9 @@
 //   - a delete that would leave a dangling reference is refused with
 //     FAILED_PRECONDITION and a pipeline.v1.InUse detail;
 //   - with InspectToken set, that bearer is a workspace:inspect token
-//     as workspace-api 0.111.0 and later allow one: admitted on Get and List
-//     of pipelines, transformations, workflows and connections, refused with
+//     as workspace-api allows one (its inspectscope package, at the
+//     version go.mod pins): admitted on Get and List of pipelines,
+//     transformations, workflows and connections, refused with
 //     PERMISSION_DENIED on everything else (run reads, versions,
 //     dependants, writes).
 //
@@ -53,6 +54,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/fairtier/workspace-api/inspectscope"
 	connectionv1 "github.com/fairtier/workspace-api/proto/connection/v1"
 	"github.com/fairtier/workspace-api/proto/connection/v1/connectionv1connect"
 	pipelinev1 "github.com/fairtier/workspace-api/proto/pipeline/v1"
@@ -133,22 +135,12 @@ func (s *Server) authInterceptor() connect.UnaryInterceptorFunc {
 	}
 }
 
-// inspectRPCs are the procedures of these four services a workspace:inspect
-// token may call (workspace-api 0.111.0's server.accessTokenInspectRPCs,
-// less the services the fake does not serve).
-var inspectRPCs = map[string]bool{
-	pipelinev1connect.PipelineServiceGetPipelineProcedure:                     true,
-	pipelinev1connect.PipelineServiceListPipelinesProcedure:                   true,
-	transformationv1connect.TransformationServiceGetTransformationProcedure:   true,
-	transformationv1connect.TransformationServiceListTransformationsProcedure: true,
-	workflowv1connect.WorkflowServiceGetWorkflowProcedure:                     true,
-	workflowv1connect.WorkflowServiceListWorkflowsProcedure:                   true,
-	connectionv1connect.ConnectionServiceGetConnectionProcedure:               true,
-	connectionv1connect.ConnectionServiceListConnectionsProcedure:             true,
-}
-
-// isRead reports whether an inspect token may call the procedure.
-func isRead(procedure string) bool { return inspectRPCs[procedure] }
+// isRead reports whether an inspect token may call the procedure: the
+// allowlist workspace-api enforces, from the module at the version go.mod
+// pins, so the fake cannot drift from it. Of it the fake serves the Get and
+// List of its four services; the rest (warehouses, the catalog) it does not
+// mount, so those answer HTTP 404 (unimplemented) whatever the token.
+func isRead(procedure string) bool { return inspectscope.Allows(procedure) }
 
 func (s *Server) nextVersion() string {
 	s.seq++
