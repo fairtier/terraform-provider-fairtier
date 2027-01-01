@@ -97,7 +97,7 @@ func (p *fairtierProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 			},
 			"token": schema.StringAttribute{
 				Description: "A workspace access token (ftw_...) with the workspace:manage scope, or with " +
-					"workspace:inspect (workspace-api 0.109.0 and later) for a run that only plans, refreshes or imports. " +
+					"workspace:inspect (workspace-api 0.109.0 and later; narrowed to what a plan reads in 0.111.0) for a run that only plans, refreshes or imports. " +
 					"Falls back to the " + EnvToken + " environment variable. A workspace administrator mints it in the " +
 					"workspace console; the provider cannot.",
 				Optional:  true,
