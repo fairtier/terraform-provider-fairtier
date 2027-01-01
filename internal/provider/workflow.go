@@ -161,8 +161,10 @@ func (r *workflowResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 		return
 	}
 	stored := map[string]workflowStepModel{}
-	if !req.State.Raw.IsNull() && len(resp.RequiresReplace) == 0 {
-		// An update. (A replace is a create: every step is new.)
+	if !req.State.Raw.IsNull() {
+		// An update. A replace (a new name) plans here first as an update;
+		// Terraform then plans its create again with no prior state, where
+		// every step is new and gets the defaults.
 		var state workflowModel
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 		if resp.Diagnostics.HasError() {
@@ -246,6 +248,8 @@ func workflowSteps(config workflowModel) []*workflowv1.WorkflowStep {
 // policyUnsupported reports an error when the configuration sets a step's
 // failure policy and the workspace's answer has none: a workspace before
 // 0.93.0 ignores the fields, and would store the workflow without them.
+// A workspace answers the policy on every step or on none, so the first
+// step says which.
 func policyUnsupported(diags *diag.Diagnostics, config workflowModel, w *workflowv1.Workflow) {
 	if len(w.GetSteps()) == 0 || w.GetSteps()[0].Retries != nil {
 		return

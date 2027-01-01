@@ -76,8 +76,10 @@ var slugRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 type Server struct {
 	token string
 
-	// Legacy makes the fake answer saves as a workspace-api older than
-	// 0.85.0 does (see the package comment). Set it before serving.
+	// Legacy makes the fake answer as a workspace-api older than 0.85.0
+	// does, and so older than 0.93.0 too: saves as the package comment
+	// says, and workflow steps without a failure policy. Set it before
+	// serving.
 	Legacy bool
 
 	// InspectToken, when set, is a second bearer the fake accepts, as a

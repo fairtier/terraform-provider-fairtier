@@ -296,3 +296,72 @@ resource "fairtier_workflow" "w" {
 		},
 	})
 }
+
+// A replace creates: every step is new and gets the defaults for the
+// fields left out, whatever the replaced workflow held.
+func TestWorkflowStepPolicyReplace(t *testing.T) {
+	_, client, prov := fake(t)
+	cfg := func(name string) string {
+		return prov + policyTargets + `
+resource "fairtier_workflow" "w" {
+  name  = "` + name + `"
+  steps = [{ kind = "pipeline", target = fairtier_pipeline.orders.name }]
+}
+`
+	}
+	addr := "fairtier_workflow.w"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{
+			{Config: cfg("nightly")},
+			{
+				PreConfig: func() {
+					updateOutside(t, client, "nightly", func(s []*workflowv1.WorkflowStep) []*workflowv1.WorkflowStep {
+						s[0].Retries = proto.Int32(4)
+						return s
+					})
+				},
+				Config: cfg("nightly-v2"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace),
+						plancheck.ExpectKnownValue(addr, tfjsonpath.New("steps").AtSliceIndex(0).AtMapKey("retries"), knownvalue.Int64Exact(0)),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: expectPolicies(t, client, "nightly-v2", map[string]policy{"orders": {0, 0, "stop"}}),
+			},
+		},
+	})
+}
+
+// A step whose target is not known at plan time has its left-out policy
+// planned as unknown; a set one stays as written.
+func TestWorkflowStepPolicyUnknownTarget(t *testing.T) {
+	_, _, prov := fake(t)
+	addr := "fairtier_workflow.w"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(),
+		Steps: []resource.TestStep{{
+			Config: prov + policyTargets + `
+resource "terraform_data" "target" {
+  input = fairtier_transformation.marts.name
+}
+resource "fairtier_workflow" "w" {
+  name  = "nightly"
+  steps = [{ kind = "transformation", target = terraform_data.target.output, on_failure = "continue" }]
+}
+`,
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectUnknownValue(addr, tfjsonpath.New("steps").AtSliceIndex(0).AtMapKey("retries")),
+					plancheck.ExpectKnownValue(addr, tfjsonpath.New("steps").AtSliceIndex(0).AtMapKey("on_failure"), knownvalue.StringExact("continue")),
+				},
+				PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+			},
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("steps").AtSliceIndex(0).AtMapKey("retries"), knownvalue.Int64Exact(0)),
+			},
+		}},
+	})
+}
