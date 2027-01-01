@@ -145,8 +145,9 @@ job that applies, on the default branch.
 ```
 
 A pull request's code runs with whatever token its job holds, so a
-read-only token still reads every definition of those resources; treat it
-as a secret. The
+read-only token still reads every definition of those resources (and, on
+workspace-api 0.109.0 and 0.110.0, everything a manage token reads); treat
+it as a secret. The
 provider's own zero-diff check below reads only, and its test runs it with
 an inspect token.
 
