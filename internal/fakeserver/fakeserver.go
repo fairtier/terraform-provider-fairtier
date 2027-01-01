@@ -29,8 +29,8 @@
 //   - a delete that would leave a dangling reference is refused with
 //     FAILED_PRECONDITION and a pipeline.v1.InUse detail;
 //   - with InspectToken set, that bearer is a workspace:inspect token
-//     (workspace-api 0.108.0 and later): admitted on the Get and List RPCs,
-//     refused with PERMISSION_DENIED on everything else.
+//     (workspace-api 0.109.0 and later): admitted on the Get and List RPCs
+//     but the worker's, refused with PERMISSION_DENIED on everything else.
 //
 // It is not a model of everything: no git mirror, no runs, no worker.
 package fakeserver
@@ -74,7 +74,7 @@ type Server struct {
 
 	// InspectToken, when set, is a second bearer the fake accepts, as a
 	// workspace:inspect token: on reads only (see the package comment).
-	// Set it before serving.
+	// Set it before the first request.
 	InspectToken string
 
 	mu              sync.Mutex
@@ -132,10 +132,13 @@ func (s *Server) authInterceptor() connect.UnaryInterceptorFunc {
 }
 
 // isRead reports whether a procedure ("/<service>/<method>") of the four
-// services is one an inspect token may call: on these services, exactly
-// their Get and List RPCs.
+// services is one an inspect token may call: their Get and List RPCs, less
+// the worker's (GetPendingSourceTests, Get*Configs), which no token may call.
 func isRead(procedure string) bool {
 	method := procedure[strings.LastIndex(procedure, "/")+1:]
+	if method == "GetPendingSourceTests" || strings.HasSuffix(method, "Configs") {
+		return false
+	}
 	return strings.HasPrefix(method, "Get") || strings.HasPrefix(method, "List")
 }
 
