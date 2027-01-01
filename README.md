@@ -22,7 +22,10 @@ workspaces work too, at a cost:
   pipeline updated through another client without a `write_disposition`
   reads back with an empty one;
 - before 0.83.0, a disabled pipeline or transformation is created enabled
-  and disabled by a second write.
+  and disabled by a second write;
+- before 0.93.0, a workflow step has no failure policy: one left out reads
+  as the defaults, and one that is set fails the apply (the workspace saved
+  the workflow without it).
 
 ## Resources
 
@@ -30,7 +33,7 @@ workspaces work too, at a cost:
 |---|---|---|
 | `fairtier_pipeline` | A dlt ingestion job: one source, loaded into Iceberg tables. Destroying it archives it (run history kept). | `pipelines/<name>.yaml` |
 | `fairtier_transformation` | Which dbt project to run, and when. Not the dbt project's files. | `transformations/<name>.yaml` |
-| `fairtier_workflow` | A linear list of pipeline and transformation steps on one schedule. | `workflows/<name>.yaml` |
+| `fairtier_workflow` | A linear list of pipeline and transformation steps on one schedule, each with its own failure policy. | `workflows/<name>.yaml` |
 | `fairtier_connection` | One authorization to an external system (a Google account). Usually connected in the workspace console and imported. | (API only) |
 
 There is no `fairtier_access_token`: access tokens are minted by a person's
@@ -112,11 +115,36 @@ resource "fairtier_workflow" "nightly" {
   name     = "nightly"
   schedule = "0 2 * * *"
   steps = [
-    { kind = "pipeline", target = fairtier_pipeline.orders.name },
+    # Run again up to 3 times, 60, 120 and 240 seconds apart, and run the
+    # transformation even when the pipeline still fails.
+    {
+      kind                = "pipeline"
+      target              = fairtier_pipeline.orders.name
+      retries             = 3
+      retry_delay_seconds = 60
+      on_failure          = "continue"
+    },
     { kind = "transformation", target = fairtier_transformation.marts.name },
   ]
 }
 ```
+
+A workflow step's failure policy is three attributes: `retries` (0 to 5:
+how many times a failed attempt is run again, each attempt a run of its own),
+`retry_delay_seconds` (0 to 3600: the wait before the first retry, doubled
+before each further one) and `on_failure` (`"stop"` skips the later steps,
+`"continue"` runs them anyway; the run still ends failed). Each is managed
+only when it is set:
+
+- **Set**, it is the value: a change in the console shows as a diff, and the
+  apply puts it back.
+- **Left out**, Terraform does not manage it, as the workspace does with a
+  field an update leaves out: it keeps the value its step for the same
+  target holds, wherever the step moves in the list, and a new step gets the
+  defaults (`0`, `0`, `"stop"`). The plan shows that value, so a change made
+  in the console is never a diff and never undone. Removing an attribute from
+  the configuration therefore keeps the last value; to reset one, write the
+  default (`retries = 0`).
 
 The token is a workspace access token with the `workspace:manage` scope,
 minted by a workspace administrator in the workspace console (a token the
@@ -235,7 +263,8 @@ golangci-lint run
 The unit tests run the provider through Terraform against an in-memory
 workspace (`internal/fakeserver`) that copies the real API's rules a
 declarative client depends on: versions, fixed names, archived pipelines,
-JSONB re-encoding, defaults. See [CONTRIBUTING.md](./CONTRIBUTING.md).
+JSONB re-encoding, defaults, the failure policy a workflow step keeps. See
+[CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 

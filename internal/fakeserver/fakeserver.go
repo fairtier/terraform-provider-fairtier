@@ -24,6 +24,10 @@
 //   - a write_disposition left empty is stored as "append", a repo_ref left
 //     empty as "main"; display names are kept as sent; schemas are trimmed,
 //     lowercased and de-duplicated in order;
+//   - a workflow step's retries, retry_delay_seconds and on_failure left
+//     absent keep the stored step's of the same target (0, 0 and "stop" for
+//     a new step), and every answer sets all three; with Legacy set, as a
+//     workspace before 0.93.0, they are ignored and never answered;
 //   - deleting a pipeline archives it: GetPipeline by id still answers, with
 //     archived_at set, by slug it does not;
 //   - a delete that would leave a dangling reference is refused with
@@ -735,7 +739,15 @@ func cloneWorkflow(w *workflowv1.Workflow) *workflowv1.Workflow {
 	return proto.Clone(w).(*workflowv1.Workflow)
 }
 
-func (s *Server) resolveSteps(in []*workflowv1.WorkflowStep) ([]*workflowv1.WorkflowStep, error) {
+// resolveSteps resolves the requested steps' targets and their failure
+// policies (retries, retry_delay_seconds, on_failure) as workspace-api does
+// (its workspace.keepStepPolicies): a field the request leaves absent takes
+// the value of the stored step that runs the same target, matched by kind
+// and target id, or the default (0, 0, "stop") for a new step; a read always
+// sets all three, on_failure "" read as "stop". stored is nil on a create.
+// With Legacy set, as a workspace before 0.93.0, the fields are ignored on
+// input and absent from every answer.
+func (s *Server) resolveSteps(in, stored []*workflowv1.WorkflowStep) ([]*workflowv1.WorkflowStep, error) {
 	if len(in) < 1 || len(in) > 20 {
 		return nil, invalid("steps", "1 to 20 steps")
 	}
@@ -764,9 +776,53 @@ func (s *Server) resolveSteps(in []*workflowv1.WorkflowStep) ([]*workflowv1.Work
 		default:
 			return nil, invalid(fmt.Sprintf("steps[%d].kind", i), "pipeline or transformation")
 		}
+		if !s.Legacy {
+			if err := keepStepPolicy(fmt.Sprintf("steps[%d]", i), step, st, stored); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, step)
 	}
 	return out, nil
+}
+
+// keepStepPolicy sets step's failure policy from the request's step in, each
+// absent field from the stored step of the same kind and target id (the
+// defaults for a new one), and validates the result as workspace-api's
+// validateStepPolicy does.
+func keepStepPolicy(field string, step, in *workflowv1.WorkflowStep, stored []*workflowv1.WorkflowStep) error {
+	old := &workflowv1.WorkflowStep{}
+	for _, st := range stored {
+		if st.GetKind() == step.GetKind() && st.GetRefId() == step.GetRefId() {
+			old = st
+			break
+		}
+	}
+	retries, delay, onFailure := old.GetRetries(), old.GetRetryDelaySeconds(), old.GetOnFailure()
+	if in.Retries != nil {
+		retries = in.GetRetries()
+	}
+	if in.RetryDelaySeconds != nil {
+		delay = in.GetRetryDelaySeconds()
+	}
+	if in.OnFailure != nil {
+		onFailure = in.GetOnFailure()
+	}
+	if retries < 0 || retries > 5 {
+		return invalid(field+".retries", "retries must be 0 to 5")
+	}
+	if delay < 0 || delay > 3600 {
+		return invalid(field+".retry_delay_seconds", "retry_delay_seconds must be 0 to 3600")
+	}
+	switch onFailure {
+	case "":
+		onFailure = "stop"
+	case "stop", "continue":
+	default:
+		return invalid(field+".on_failure", `on_failure must be "stop" or "continue"`)
+	}
+	step.Retries, step.RetryDelaySeconds, step.OnFailure = &retries, &delay, &onFailure
+	return nil
 }
 
 func (h *workflows) CreateWorkflow(_ context.Context, req *connect.Request[workflowv1.CreateWorkflowRequest]) (*connect.Response[workflowv1.CreateWorkflowResponse], error) {
@@ -779,7 +835,7 @@ func (h *workflows) CreateWorkflow(_ context.Context, req *connect.Request[workf
 	if s.workflowBy("", m.GetSlug()) != nil {
 		return nil, connect.NewError(connect.CodeAlreadyExists, fmt.Errorf("workflow %q exists", m.GetSlug()))
 	}
-	steps, err := s.resolveSteps(m.GetSteps())
+	steps, err := s.resolveSteps(m.GetSteps(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -835,7 +891,7 @@ func (h *workflows) UpdateWorkflow(_ context.Context, req *connect.Request[workf
 	if err := checkVersion("workflow", m.GetExpectedVersion(), w.GetVersion()); err != nil {
 		return nil, err
 	}
-	steps, err := s.resolveSteps(m.GetSteps())
+	steps, err := s.resolveSteps(m.GetSteps(), w.GetSteps())
 	if err != nil {
 		return nil, err
 	}
