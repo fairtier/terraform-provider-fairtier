@@ -127,12 +127,12 @@ API accepts no token at all.
 
 A job that only plans (`terraform plan` on a pull request, a drift check, a
 refresh, an `import`) does not need a token that can delete. Give it a token
-with the `workspace:inspect` scope instead (workspace-api 0.109.0 and later;
-the console's AI agents page offers it as *Read through the API*): the
-workspace accepts it on every read the provider makes (the `Get` calls of
-pipelines, transformations, workflows and connections, and the check's
-`List` calls) and refuses
-every write with `PERMISSION_DENIED`, so an `apply` with it fails at the
+with the `workspace:inspect` scope instead (workspace-api 0.109.0 and later,
+in its final form from 0.111.0; the console's AI agents page offers it as
+*Read through the API*): the workspace accepts it on what a plan reads (`Get`
+and `List` of pipelines, transformations, workflows, connections and
+warehouses, and the catalog's tables) and refuses everything else, every
+write included, with `PERMISSION_DENIED`, so an `apply` with it fails at the
 first change and changes nothing. Keep the `workspace:manage` token for the
 job that applies, on the default branch.
 
@@ -145,8 +145,8 @@ job that applies, on the default branch.
 ```
 
 A pull request's code runs with whatever token its job holds, so a
-read-only token still reads every definition in the workspace and the
-files of its repositories; treat it as a secret. The
+read-only token still reads every definition of those resources; treat it
+as a secret. The
 provider's own zero-diff check below reads only, and its test runs it with
 an inspect token.
 

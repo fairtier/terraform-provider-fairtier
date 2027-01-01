@@ -29,8 +29,10 @@
 //   - a delete that would leave a dangling reference is refused with
 //     FAILED_PRECONDITION and a pipeline.v1.InUse detail;
 //   - with InspectToken set, that bearer is a workspace:inspect token
-//     (workspace-api 0.109.0 and later): admitted on the Get and List RPCs
-//     but the worker's, refused with PERMISSION_DENIED on everything else.
+//     as workspace-api 0.111.0 and later allow one: admitted on Get and List
+//     of pipelines, transformations, workflows and connections, refused with
+//     PERMISSION_DENIED on everything else (run reads, versions,
+//     dependants, writes).
 //
 // It is not a model of everything: no git mirror, no runs, no worker.
 package fakeserver
@@ -131,16 +133,22 @@ func (s *Server) authInterceptor() connect.UnaryInterceptorFunc {
 	}
 }
 
-// isRead reports whether a procedure ("/<service>/<method>") of the four
-// services is one an inspect token may call: their Get and List RPCs, less
-// the worker's (GetPendingSourceTests, Get*Configs), which no token may call.
-func isRead(procedure string) bool {
-	method := procedure[strings.LastIndex(procedure, "/")+1:]
-	if method == "GetPendingSourceTests" || strings.HasSuffix(method, "Configs") {
-		return false
-	}
-	return strings.HasPrefix(method, "Get") || strings.HasPrefix(method, "List")
+// inspectRPCs are the procedures of these four services a workspace:inspect
+// token may call (workspace-api 0.111.0's server.accessTokenInspectRPCs,
+// less the services the fake does not serve).
+var inspectRPCs = map[string]bool{
+	pipelinev1connect.PipelineServiceGetPipelineProcedure:                     true,
+	pipelinev1connect.PipelineServiceListPipelinesProcedure:                   true,
+	transformationv1connect.TransformationServiceGetTransformationProcedure:   true,
+	transformationv1connect.TransformationServiceListTransformationsProcedure: true,
+	workflowv1connect.WorkflowServiceGetWorkflowProcedure:                     true,
+	workflowv1connect.WorkflowServiceListWorkflowsProcedure:                   true,
+	connectionv1connect.ConnectionServiceGetConnectionProcedure:               true,
+	connectionv1connect.ConnectionServiceListConnectionsProcedure:             true,
 }
+
+// isRead reports whether an inspect token may call the procedure.
+func isRead(procedure string) bool { return inspectRPCs[procedure] }
 
 func (s *Server) nextVersion() string {
 	s.seq++
